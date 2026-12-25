@@ -99,7 +99,7 @@ pub fn runtime(c: conf.Config) -> Option<str> needs { std.sys.Fs } {
 
 /// Project source files handled by `@preact/preset-vite` / `@prefresh/vite`: `/\.[cm]?[tj]sx?$/`, not in `node_modules/`.
 pub fn is_for(c: conf.Config, id: str) -> bool {
-    if c.preact.is_empty() || id.contains("/node_modules/") { return false }
+    if c.preact.is_empty() || id.contains("/node_modules/") || deps.is_file(c, url.clean(id).to_owned()) { return false }
     for name in [id.clone(), id[0..text.find(id, "?") ?? id.len()].clone()] {
         for end in [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts", ".cjs", ".cts"] {
             if name.ends_with(end) { return true }

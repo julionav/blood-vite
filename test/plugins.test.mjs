@@ -233,5 +233,75 @@ await check("unsupported custom plugin hooks (configureServer / configResolved /
   }
 });
 
+await check("plugin hook disk cache hits on warm boot and invalidates on file edit or plugin change", async () => {
+  const dir = makeProject("hook-cache-invalidation", {
+    "index.html": '<!doctype html><html><head><title>CacheApp</title></head><body><div id="root"></div><script type="module" src="/src/main.ts"></script></body></html>',
+    "src/main.ts": 'export const val = "TOKEN_A";\n',
+    "hook.ts": `import type { Plugin } from "vite";
+export const replaceToken = (): Plugin => ({
+  name: "test-replace-token",
+  enforce: "pre",
+  transform: {
+    filter: { code: "TOKEN_" },
+    handler(code) {
+      return code.replaceAll("TOKEN_A", "REPLACED_V1").replaceAll("TOKEN_B", "REPLACED_B_V1");
+    },
+  },
+});
+`,
+    "vite.config.ts": `import { defineConfig } from "vite";
+import { replaceToken } from "./hook";
+export default defineConfig({ plugins: [replaceToken()] });
+`,
+  });
+
+  // 1. Cold run populates hook cache.
+  const s1 = await startCommand(nativeBin, dir, { args: ["--port", "0"], env: commonEnv, native: nativeBin });
+  try {
+    const js1 = await (await fetch(`${s1.url}src/main.ts`)).text();
+    assert.match(js1, /REPLACED_V1/);
+    // Edit source file live: cache must miss on new source hash and re-run plugin hook.
+    fs.writeFileSync(path.join(dir, "src/main.ts"), 'export const val = "TOKEN_B";\n');
+    await new Promise((r) => setTimeout(r, 150));
+    const js2 = await (await fetch(`${s1.url}src/main.ts`)).text();
+    assert.match(js2, /REPLACED_B_V1/);
+  } finally {
+    await s1.stop();
+  }
+
+  // 2. Warm restart serves from disk cache.
+  const s2 = await startCommand(nativeBin, dir, { args: ["--port", "0"], env: commonEnv, native: nativeBin });
+  try {
+    const js3 = await (await fetch(`${s2.url}src/main.ts`)).text();
+    assert.match(js3, /REPLACED_B_V1/);
+  } finally {
+    await s2.stop();
+  }
+
+  // 3. Edit hook.ts (config dependency): cache key must invalidate automatically!
+  fs.writeFileSync(
+    path.join(dir, "hook.ts"),
+    `import type { Plugin } from "vite";
+export const replaceToken = (): Plugin => ({
+  name: "test-replace-token",
+  enforce: "pre",
+  transform: {
+    filter: { code: "TOKEN_" },
+    handler(code) {
+      return code.replaceAll("TOKEN_B", "REPLACED_B_V2");
+    },
+  },
+});
+`,
+  );
+  const s3 = await startCommand(nativeBin, dir, { args: ["--port", "0"], env: commonEnv, native: nativeBin });
+  try {
+    const js4 = await (await fetch(`${s3.url}src/main.ts`)).text();
+    assert.match(js4, /REPLACED_B_V2/);
+  } finally {
+    await s3.stop();
+  }
+});
+
 console.log(failures ? `\n${failures} FAILED` : "\nAll hybrid plugin bridge checks pass.");
 process.exit(failures ? 1 : 0);

@@ -129,6 +129,7 @@ pub fn load_via_worker(
         lock: !cli.bypass_lock, cli_mode: cli.mode.clone(), sources: [], seen: "", out_dir: "dist"
         react: "", tailwind: "", force: cli.force, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: VERSION
         plugin_worker_script: script.clone()
+        plugin_env_hash: env_h.clone()
     }
 
     let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
@@ -254,6 +255,12 @@ pub fn load_via_worker(
         c.has_plugin_transform_pre = ch.get_view("transformPre") is .Some(x) && x.as_bool() == .Some(true)
         c.has_plugin_transform_normal = ch.get_view("transformNormal") is .Some(x) && x.as_bool() == .Some(true)
         c.has_plugin_transform_post = ch.get_view("transformPost") is .Some(x) && x.as_bool() == .Some(true)
+        c.plugin_tr_pre_code_filters = read_str_list(ch, "transformPreCodeFilters")
+        c.plugin_tr_pre_id_filters = read_str_list(ch, "transformPreIdFilters")
+        c.plugin_tr_normal_code_filters = read_str_list(ch, "transformNormalCodeFilters")
+        c.plugin_tr_normal_id_filters = read_str_list(ch, "transformNormalIdFilters")
+        c.plugin_tr_post_code_filters = read_str_list(ch, "transformPostCodeFilters")
+        c.plugin_tr_post_id_filters = read_str_list(ch, "transformPostIdFilters")
         c.has_plugin_html_pre = ch.get_view("htmlPre") is .Some(x) && x.as_bool() == .Some(true)
         c.has_plugin_html_post = ch.get_view("htmlPost") is .Some(x) && x.as_bool() == .Some(true)
     }
@@ -286,6 +293,18 @@ pub fn load_via_worker(
     let needs_worker = c.has_plugin_resolve_id || c.has_plugin_load || c.has_plugin_transform_pre || c.has_plugin_transform_normal || c.has_plugin_transform_post || c.has_plugin_html_pre || c.has_plugin_html_post
     if !needs_worker { plugins.Worker.shutdown() }
     c
+}
+
+priv fn read_str_list(obj: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if obj.get_view(key) is .Some(arr) {
+        for i in 0..arr.len() {
+            if arr.at_view(i) is .Some(item) && item.as_str() is .Some(s) && !s.is_empty() {
+                out.push(s)
+            }
+        }
+    }
+    out
 }
 
 priv fn apply_worker_server(srv: std.json.Value, cli: Cli, base_name: str, mut c: Config) fails { Decline } {

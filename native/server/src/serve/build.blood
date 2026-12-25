@@ -458,8 +458,10 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         }
     }
     // Its name is enough: oxc also gets what `?raw` made of a `.ts` file.
-    // Skip oxc for `?worker` / `?sharedworker` wrapper modules, Svelte components, and virtual oxc runtime helpers.
-    let lang: Option<tools.Lang> = if is_vue_main {
+    // Skip oxc for pre-bundled optimized deps, `?worker` / `?sharedworker` wrapper modules, Svelte components, and virtual oxc runtime helpers.
+    let lang: Option<tools.Lang> = if is_dep {
+        .None
+    } else if is_vue_main {
         vue_lang
     } else if is_svelte_comp || js.is_worker_wrapper(id) || js.is_oxc_helper(id) || id == js.WASM_HELPER_ID || is_wasm_mod {
         .None
@@ -546,7 +548,7 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     }
     if id == "${site.config.client()}/client.mjs" || id == "${site.config.client()}/env.mjs" { source = client_values(site, source); got = .None }
     else {
-        if source.contains("process.env.NODE_ENV") || (!site.config.tanstack_start.is_empty() && source.contains("process.env.TSS_")) {
+        if !is_dep && (source.contains("process.env.NODE_ENV") || (!site.config.tanstack_start.is_empty() && source.contains("process.env.TSS_"))) {
             let m = site.definer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: false, lang: .Js }, if mapped is .Json(before) { before } else { "" }) catch {
                 tools.Failed { .. } => fail state.Unsupported { why: "`process.env.NODE_ENV` in ${url.base_name(file)}" }
             }

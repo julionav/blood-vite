@@ -258,6 +258,28 @@ function matchesFilter(filter, value) {
   return true;
 }
 
+function extractStringIncludes(spec) {
+  if (typeof spec === "string") return spec ? [spec] : null;
+  if (Array.isArray(spec) && spec.length > 0 && spec.every((x) => typeof x === "string" && x)) return [...spec];
+  if (spec && typeof spec === "object" && !Array.isArray(spec) && !(spec instanceof RegExp) && spec.include !== undefined) {
+    return extractStringIncludes(spec.include);
+  }
+  return null;
+}
+
+function collectStageFilters(hooks, field) {
+  if (hooks.length === 0) return [];
+  const all = [];
+  for (const h of hooks) {
+    const inc = h.filter ? extractStringIncludes(h.filter[field]) : null;
+    if (!inc) return [];
+    for (const s of inc) {
+      if (!all.includes(s)) all.push(s);
+    }
+  }
+  return all;
+}
+
 function checkHookFilter(filter, id, code) {
   if (!filter) return true;
   if (filter.id !== undefined && !matchesFilter(filter.id, id)) return false;
@@ -796,6 +818,12 @@ async function handleLoadConfig(req) {
       transformPre: nextState.transformPre.length > 0,
       transformNormal: nextState.transformNormal.length > 0,
       transformPost: nextState.transformPost.length > 0,
+      transformPreCodeFilters: collectStageFilters(nextState.transformPre, "code"),
+      transformPreIdFilters: collectStageFilters(nextState.transformPre, "id"),
+      transformNormalCodeFilters: collectStageFilters(nextState.transformNormal, "code"),
+      transformNormalIdFilters: collectStageFilters(nextState.transformNormal, "id"),
+      transformPostCodeFilters: collectStageFilters(nextState.transformPost, "code"),
+      transformPostIdFilters: collectStageFilters(nextState.transformPost, "id"),
       htmlPre: nextState.htmlPre.length > 0,
       htmlPost: nextState.htmlNormal.length > 0 || nextState.htmlPost.length > 0,
     },

@@ -112,7 +112,7 @@ pub layer Off: Worker {
 
 /// Whether `id` should be compiled through the Solid JSX compiler.
 pub fn is_for(c: conf.Config, id: str) -> bool {
-    if c.solid.is_empty() || id.starts_with("\0") { return false }
+    if c.solid.is_empty() || id.starts_with("\0") || deps.is_file(c, url.clean(id).to_owned()) { return false }
     let clean = text.lower(url.clean(id).to_owned())
     for end in [".tsx", ".jsx", ".mtsx", ".ctsx", ".mjsx", ".cjsx"] {
         if clean.ends_with(end) { return true }

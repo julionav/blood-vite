@@ -2,8 +2,11 @@
 /// Keeps the dev server in Blood (HTTP, WS HMR, watcher, module graph, Oxc, oxc_resolver,
 /// Rolldown dep-opt, Tailwind v4 cache, React Fast Refresh) while delegating ONLY custom JS
 /// dev plugin hooks (`transformIndexHtml`, `resolveId`, `load`, `transform`) to a single
-/// persistent stdin/stdout NDJSON Node worker with zero TCP ports and guaranteed cleanup.
+/// persistent stdin/stdout NDJSON Node worker with zero TCP ports, a sound on-disk hook cache
+/// (separate from the worker lock so warm page loads never block on Node), and guaranteed cleanup.
 namespace plugins
+
+priv const HOOK_CACHE_VERSION: u64 = 1
 
 pub struct Resolved {
     id: str
@@ -21,7 +24,31 @@ pub struct TransformResult {
     map: Option<str>
 }
 
-/// Service owning the lazy persistent Node plugin worker process.
+@derive(std.Json)
+priv struct CachedHtmlEntry {
+    k: str
+    h: str
+}
+
+@derive(std.Json)
+priv struct CachedTrEntry {
+    k: str
+    h: str
+    c: bool
+    code: str
+    map: str
+}
+
+priv struct HookCache {
+    loaded_key: str
+    dir: str
+    html: Map<str, str>
+    tr: Map<str, CachedTrEntry>
+    dirty_tr: u64
+    dirty_html: bool
+}
+
+/// Service owning the lazy persistent Node plugin worker process and its sound hook cache.
 pub shareable service Worker default Off {
     fn load_config(script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str
     fn warmup(c: conf.Config)
@@ -53,6 +80,86 @@ priv fn close_slot(move slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>) needs
     std.sync.Shared.release_mutex_with(move slot) { move s => shutdown_slot(move s) }
 }
 
+priv fn flush_html_cache(hc: HookCache) needs { std.sys.Fs } {
+    if hc.loaded_key.is_empty() || hc.dir.is_empty() { return }
+    if (try std.sys.Fs.make_dir_all(hc.dir)).is_err() { return }
+    let out = std.bytes.Bytes.new()
+    for (k, v) in hc.html.entries() {
+        let entry = CachedHtmlEntry { k: k.clone(), h: v.clone() }
+        out.push_str(std.json.encode<CachedHtmlEntry>(entry))
+        out.push_byte('\n')
+    }
+    let _ = try std.sys.Fs.write_atomic("${hc.dir}/html-${hc.loaded_key}.ndjson", out.view_of())
+}
+
+priv fn flush_tr_cache(hc: HookCache) needs { std.sys.Fs } {
+    if hc.loaded_key.is_empty() || hc.dir.is_empty() { return }
+    if (try std.sys.Fs.make_dir_all(hc.dir)).is_err() { return }
+    let out = std.bytes.Bytes.with_capacity(hc.tr.len() * 96)
+    for (_, entry) in hc.tr.entries() {
+        out.push_str(std.json.encode<CachedTrEntry>(entry.clone()))
+        out.push_byte('\n')
+    }
+    let _ = try std.sys.Fs.write_atomic("${hc.dir}/tr-${hc.loaded_key}.ndjson", out.view_of())
+}
+
+priv fn close_cache(move slot: std.sync.Shared<std.sync.Mutex<HookCache>>) needs { std.sys.Fs } {
+    std.sync.Shared.release_mutex_with(move slot) { move hc =>
+        if hc.dirty_html { flush_html_cache(hc) }
+        if hc.dirty_tr > 0 { flush_tr_cache(hc) }
+    }
+}
+
+priv fn hook_cache_key(c: conf.Config) -> str {
+    text.hash("v$HOOK_CACHE_VERSION\0${c.config_file}\0${c.mode}\0${c.seen}\0${c.plugin_env_hash}", 16)
+}
+
+priv fn ensure_cache_loaded(mut hc: HookCache, c: conf.Config) needs { std.sys.Fs } {
+    let key = hook_cache_key(c)
+    if hc.loaded_key == key { return }
+    if hc.dirty_html { flush_html_cache(hc); hc.dirty_html = false }
+    if hc.dirty_tr > 0 { flush_tr_cache(hc); hc.dirty_tr = 0 }
+    hc.loaded_key = key.clone()
+    hc.dir = "${c.cache_dir}/blood-plugin-hooks"
+    hc.html = Map.new()
+    hc.tr = Map.new()
+    if (try std.sys.Fs.read_text("${hc.dir}/html-$key.ndjson")).ok() is .Some(raw) {
+        for line in raw.split("\n") {
+            if line.is_empty() { continue }
+            if (try std.json.decode<CachedHtmlEntry>(line)).ok() is .Some(e) {
+                hc.html.insert(e.k, e.h)
+            }
+        }
+    }
+    if (try std.sys.Fs.read_text("${hc.dir}/tr-$key.ndjson")).ok() is .Some(raw) {
+        for line in raw.split("\n") {
+            if line.is_empty() { continue }
+            if (try std.json.decode<CachedTrEntry>(line)).ok() is .Some(e) {
+                hc.tr.insert(e.k.clone(), e)
+            }
+        }
+    }
+}
+
+/// Checks Vite 8 / Rolldown static string-substring filters in pure Blood before crossing IPC.
+/// Returns `false` when no plugin in `stage` can possibly match `(id, code)`.
+priv fn matches_stage_filter(c: conf.Config, stage: str, id: str, code: str) -> bool {
+    let (id_filters, code_filters) = match stage {
+        "pre" => (c.plugin_tr_pre_id_filters.clone(), c.plugin_tr_pre_code_filters.clone())
+        "post" => (c.plugin_tr_post_id_filters.clone(), c.plugin_tr_post_code_filters.clone())
+        _ => (c.plugin_tr_normal_id_filters.clone(), c.plugin_tr_normal_code_filters.clone())
+    }
+    if !id_filters.is_empty() {
+        let hit = for pat in id_filters { if id.contains(pat) { break true } } else { false }
+        if !hit { return false }
+    }
+    if !code_filters.is_empty() {
+        let hit = for pat in code_filters { if code.contains(pat) { break true } } else { false }
+        if !hit { return false }
+    }
+    true
+}
+
 /// Resolves the `node` executable once before spawning worker threads.
 pub fn resolve_node() -> str needs { std.sys.Env } {
     std.sys.Env.var("BLOOD_VITE_NODE") ?? "node"
@@ -68,8 +175,9 @@ pub fn resolve_script(package_dir: str) -> str needs { std.sys.Fs, std.sys.Env }
     ""
 }
 
-/// Live worker layer: starts zero child processes until Tier-2 config evaluation or a custom hook
-/// is invoked, reuses one persistent `node plugin-worker.mjs` child, and tears it down in `defer`.
+/// Live worker layer: keeps a lock-separate sound hook cache so warm page loads serve HTML and
+/// unchanged modules in microseconds without blocking on Node, while a single persistent
+/// `node plugin-worker.mjs` handles misses and live edits and tears down cleanly in `defer`.
 pub layer Live(node: str): Worker needs { std.sys.Process, std.sys.Fs } {
     let slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>> = std.sync.Shared.new_mutex<WorkerSlot>(WorkerSlot {
         children: Vec.new_linear<std.sys.IoChild>()
@@ -77,6 +185,15 @@ pub layer Live(node: str): Worker needs { std.sys.Process, std.sys.Fs } {
         pending: std.bytes.Bytes.new()
         loaded_key: ""
     })
+    let cache: std.sync.Shared<std.sync.Mutex<HookCache>> = std.sync.Shared.new_mutex<HookCache>(HookCache {
+        loaded_key: ""
+        dir: ""
+        html: Map.new()
+        tr: Map.new()
+        dirty_tr: 0
+        dirty_html: false
+    })
+    defer close_cache(move cache)
     defer close_slot(move slot)
 
     fn load_config(script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str {
@@ -86,6 +203,7 @@ pub layer Live(node: str): Worker needs { std.sys.Process, std.sys.Fs } {
     }
 
     fn warmup(c: conf.Config) {
+        std.sync.Shared.with_mutex(cache) { mut hc => ensure_cache_loaded(mut hc, c) }
         std.sync.Shared.with_mutex(slot) { mut s =>
             let _ = ensure_loaded(mut s, node, c)
         }
@@ -99,9 +217,23 @@ pub layer Live(node: str): Worker needs { std.sys.Process, std.sys.Fs } {
     }
 
     fn transform_html(c: conf.Config, stage: str, html: str, html_path: str, filename: str, original_url: str) -> str fails { state.Unsupported } {
-        std.sync.Shared.with_mutex(slot) { mut s =>
+        let entry_key = "$stage\0$html_path\0$filename\0$original_url\0${text.hash(html, 16)}"
+        let cached: Option<str> = std.sync.Shared.with_mutex(cache) { mut hc =>
+            ensure_cache_loaded(mut hc, c)
+            hc.html.lookup(entry_key)
+        }
+        if cached is .Some(hit) { return hit }
+        let out = std.sync.Shared.with_mutex(slot) { mut s =>
             run_transform_html(mut s, node, c, stage, html, html_path, filename, original_url)?
         }
+        std.sync.Shared.with_mutex(cache) { mut hc =>
+            ensure_cache_loaded(mut hc, c)
+            hc.html.insert(entry_key, out.clone())
+            hc.dirty_html = true
+            flush_html_cache(hc)
+            hc.dirty_html = false
+        }
+        out
     }
 
     fn resolve_id(c: conf.Config, spec: str, importer: str) -> Option<Resolved> {
@@ -117,9 +249,43 @@ pub layer Live(node: str): Worker needs { std.sys.Process, std.sys.Fs } {
     }
 
     fn transform_code(c: conf.Config, stage: str, id: str, code: str) -> TransformResult fails { state.Broken } {
-        std.sync.Shared.with_mutex(slot) { mut s =>
+        if !matches_stage_filter(c, stage, id, code) {
+            return TransformResult { changed: false, code: code.clone(), map: .None }
+        }
+        let entry_key = "$stage\0$id"
+        let src_hash = text.hash(code, 16)
+        let cached: Option<CachedTrEntry> = std.sync.Shared.with_mutex(cache) { mut hc =>
+            ensure_cache_loaded(mut hc, c)
+            if hc.tr.lookup(entry_key) is .Some(e) && e.h == src_hash { .Some(e) } else { .None }
+        }
+        if cached is .Some(hit) {
+            if !hit.c { return TransformResult { changed: false, code: code.clone(), map: .None } }
+            return TransformResult {
+                changed: true
+                code: hit.code
+                map: if hit.map.is_empty() { .None } else { .Some(hit.map) }
+            }
+        }
+        let res = std.sync.Shared.with_mutex(slot) { mut s =>
             run_transform_code(mut s, node, c, stage, id, code)?
         }
+        let stored = CachedTrEntry {
+            k: entry_key.clone()
+            h: src_hash
+            c: res.changed
+            code: if res.changed { res.code.clone() } else { "" }
+            map: res.map.clone() ?? ""
+        }
+        std.sync.Shared.with_mutex(cache) { mut hc =>
+            ensure_cache_loaded(mut hc, c)
+            hc.tr.insert(entry_key, stored)
+            hc.dirty_tr += 1
+            if hc.dirty_tr == 1 || hc.dirty_tr == 16 || hc.dirty_tr % 64 == 0 {
+                flush_tr_cache(hc)
+                hc.dirty_tr = 0
+            }
+        }
+        res
     }
 }
 

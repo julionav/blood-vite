@@ -213,7 +213,7 @@ priv fn talk(queue: std.sync.Mutex<std.sys.Poller>, listeners: [i32], signals: s
 
 /// The threads that work, the one that talks and this one, which watches the files, until it is over.
 priv fn run(site: state.Site, move begin: deps.Begin, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, tanstack.SsrWorker, state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
-    let n = std.num.clamp(std.tasks.Tasks.width(), 2, 8)
+    let n = std.num.clamp(std.tasks.Tasks.width(), 4, 16)
     let queue = std.sync.Mutex.new(move poller)
     let cold = deps.open(site, move begin)
     let c = site.config

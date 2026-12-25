@@ -125,12 +125,19 @@ pub struct Config {
     version: str
     /// Hybrid JS plugin hook bridge metadata (`plugin-worker.mjs`)
     plugin_worker_script: str = ""
+    plugin_env_hash: str = ""
     custom_plugins: Vec<str> = []
     has_plugin_resolve_id: bool = false
     has_plugin_load: bool = false
     has_plugin_transform_pre: bool = false
     has_plugin_transform_normal: bool = false
     has_plugin_transform_post: bool = false
+    plugin_tr_pre_code_filters: Vec<str> = []
+    plugin_tr_pre_id_filters: Vec<str> = []
+    plugin_tr_normal_code_filters: Vec<str> = []
+    plugin_tr_normal_id_filters: Vec<str> = []
+    plugin_tr_post_code_filters: Vec<str> = []
+    plugin_tr_post_id_filters: Vec<str> = []
     has_plugin_html_pre: bool = false
     has_plugin_html_post: bool = false
 }
