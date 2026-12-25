@@ -64,6 +64,8 @@ pub enum Job {
     Message { conn: u64, message: str }
     /// A module that the page will ask for soon
     Warm(str)
+    /// Speculative boot-time pre-warm that stays silent on pre-request errors
+    QuietWarm(str)
     /// The same, after a dependency was bundled
     Waited(str)
 }
@@ -100,6 +102,23 @@ pub struct Entered {
     hmr: u64
 }
 
+/// A serializable module-graph entry for the persistent transformed-module disk cache.
+pub struct CachedMod {
+    url: str
+    id: str
+    built: graph.Built
+    imported: Vec<str>
+    direct: Vec<str>
+    accepted: Vec<str>
+    self_accepting: bool
+}
+
+/// Snapshot of all cacheable built modules plus extra allowed paths outside `fs_allow`.
+pub struct CacheSnapshot {
+    mods: Vec<CachedMod>
+    allowed: Vec<str>
+}
+
 pub shareable service State {
     /// The next thing to do, or nothing when it is over.
     fn next() -> Option<Job>
@@ -107,6 +126,8 @@ pub shareable service State {
     fn later(move job: Job)
     /// Deduplicated batch enqueue of background warm jobs (always lower priority than urgent HTTP work).
     fn warm_many(urls: Vec<str>)
+    /// Deduplicated batch enqueue of silent boot-time warm jobs.
+    fn quiet_warm_many(urls: Vec<str>)
 
     fn id_of(asked: str) -> Option<str>
     /// What was built for a URL.
@@ -163,6 +184,11 @@ pub shareable service State {
     /// A file outside of the project that has to be watched, and those that are new since the last question.
     fn watch(file: str)
     fn to_watch() -> Vec<str>
+
+    /// Takes a snapshot of all cacheable built modules for the persistent disk cache.
+    fn snapshot_cache() -> CacheSnapshot
+    /// Hydrates pre-built modules and their import graph from the persistent disk cache.
+    fn hydrate_cache(move snap: CacheSnapshot, root: str, now: u64) -> u64
 
     /// A file of `public/`, by its name with a `/` in front
     fn put_public(name: str, there: bool)
@@ -362,7 +388,11 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
                 let first = take_job(mut d.urgent, mut d.urgent_at)
                 if first.is_some() { first } else {
                     let next = take_job(mut d.warm, mut d.warm_at)
-                    if next is .Some(Job.Warm(u)) { let _ = d.warm_queued.remove(graph.plain(u)) }
+                    match next {
+                        .Some(Job.Warm(u)) => { let _ = d.warm_queued.remove(graph.plain(u)) }
+                        .Some(Job.QuietWarm(u)) => { let _ = d.warm_queued.remove(graph.plain(u)) }
+                        _ => ()
+                    }
                     next
                 }
             } }
@@ -377,7 +407,7 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     }
     fn is_over() -> bool { std.sync.Shared.with_mutex(data) { mut d => d.over } }
     fn later(move job: Job) {
-        std.sync.Shared.with_mutex(data) { mut d => if job is .Warm(_) { d.warm.push(move job) } else { d.urgent.push(move job) } }
+        std.sync.Shared.with_mutex(data) { mut d => if job is .Warm(_) || job is .QuietWarm(_) { d.warm.push(move job) } else { d.urgent.push(move job) } }
         let _ = ticks.try_send(1)
     }
     fn warm_many(urls: Vec<str>) {
@@ -397,17 +427,34 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         } }
         for _ in 0..added { let _ = ticks.try_send(1) }
     }
+    fn quiet_warm_many(urls: Vec<str>) {
+        if urls.is_empty() { return }
+        let added: u64 = 0
+        std.sync.Shared.with_mutex(data) { mut d => {
+            for u in urls {
+                let raw = graph.plain(u)
+                if d.graph.of_url(raw) is .Some(i) {
+                    if d.graph.modules[i].building || (d.graph.modules[i].built.is_some() && d.graph.modules[i].left != .Soft) { continue }
+                }
+                if d.warm_queued.insert(raw) {
+                    d.warm.push(Job.QuietWarm(u.clone()))
+                    added += 1
+                }
+            }
+        } }
+        for _ in 0..added { let _ = ticks.try_send(1) }
+    }
 
     fn id_of(asked: str) -> Option<str> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_url(asked) is .Some(i) { Option.Some(d.graph.modules[i].id.clone()) } else { Option.None } } }
     fn built(asked: str) -> Option<graph.Built> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_url(asked) is .Some(i) { d.graph.modules[i].built.clone() } else { Option.None } } }
     fn try_begin(asked: str, move job: Job) -> TryBegin {
-        let is_warm = job is .Warm(_)
+        let is_warm = job is .Warm(_) || job is .QuietWarm(_)
         std.sync.Shared.with_mutex(data) { mut d => {
             if d.graph.of_url(asked) is .Some(i) { TryBegin.Found(begin_at(mut d, i, is_warm, move job)) } else { TryBegin.Missing(move job) }
         } }
     }
     fn begin(asked: str, id: str, known: bool, move job: Job) -> Begin {
-        let is_warm = job is .Warm(_)
+        let is_warm = job is .Warm(_) || job is .QuietWarm(_)
         std.sync.Shared.with_mutex(data) { mut d => {
             let i = d.graph.enter(asked, id, known)
             begin_at(mut d, i, is_warm, move job)
@@ -529,6 +576,65 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     }
     fn watch(file: str) { std.sync.Shared.with_mutex(data) { mut d => if d.outside.insert(file.clone()) { d.to_watch.push(file.clone()) } } }
     fn to_watch() -> Vec<str> { std.sync.Shared.with_mutex(data) { mut d => std.mem.take(mut d.to_watch) } }
+    fn snapshot_cache() -> CacheSnapshot {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            let mods: Vec<CachedMod> = []
+            for m in d.graph.modules {
+                let .Some(b) = m.built else { continue }
+                if m.hmr > 0 || m.left != .All || m.is_css || !m.globs.is_empty() || b.files.is_empty() { continue }
+                if m.id.starts_with("\0") || (m.url.starts_with("/@") && !m.url.starts_with("/@fs/")) || m.url.contains("/@vite/") || m.file.ends_with("/dist/client/client.mjs") || m.file.ends_with("/dist/client/env.mjs") || url.is_css(m.id) || url.is_html_proxy(m.id) || url.has_word(m.id, "raw") || url.has_word(m.id, "url") || js.is_worker(m.id) { continue }
+                if m.file.ends_with(".json") || m.file.ends_with(".vue") || m.file.ends_with(".svelte") || m.file.ends_with(".wasm") { continue }
+                let imported: Vec<str> = []
+                for idx in m.imported { imported.push(d.graph.modules[idx].url.clone()) }
+                let direct: Vec<str> = []
+                for idx in m.direct { direct.push(d.graph.modules[idx].url.clone()) }
+                let accepted: Vec<str> = []
+                for idx in m.accepted { accepted.push(d.graph.modules[idx].url.clone()) }
+                mods.push(CachedMod {
+                    url: m.url.clone()
+                    id: m.id.clone()
+                    built: b.clone()
+                    imported
+                    direct
+                    accepted
+                    self_accepting: m.self_accepting
+                })
+            }
+            let allowed: Vec<str> = []
+            for a in d.allowed.items() { allowed.push(a.clone()) }
+            CacheSnapshot { mods, allowed }
+        } }
+    }
+    fn hydrate_cache(move snap: CacheSnapshot, root: str, now: u64) -> u64 {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            let CacheSnapshot { mods, allowed } = move snap
+            let loaded: u64 = 0
+            let entries: Vec<(u64, Vec<str>, Vec<str>, Vec<str>, bool)> = []
+            for m in move mods {
+                let CachedMod { url: mod_url, id, built, imported, direct, accepted, self_accepting } = move m
+                if d.graph.of_id(id).is_some() { continue }
+                let i = d.graph.enter(mod_url, id, true)
+                for st in built.files {
+                    if st.path.starts_with("/") && !st.path.contains("\0") && !url.is_in(root, st.path) {
+                        if d.outside.insert(st.path.clone()) { d.to_watch.push(st.path.clone()) }
+                    }
+                }
+                d.graph.modules[i].built = .Some(move built)
+                d.graph.modules[i].left = .All
+                entries.push((i, move imported, move direct, move accepted, self_accepting))
+                loaded += 1
+            }
+            for e in move entries {
+                let (i, imported, direct, accepted, self_accepting) = move e
+                let ins = d.graph.all_of(imported)
+                let named = d.graph.all_of(direct)
+                let acc = d.graph.all_of(accepted)
+                let _ = d.graph.link(i, ins, named, acc, self_accepting, now)
+            }
+            for a in move allowed { let _ = d.allowed.insert(move a) }
+            loaded
+        } }
+    }
     fn put_public(name: str, there: bool) { std.sync.Shared.with_mutex(data) { mut d => { if there { let _ = d.publics.insert(name.clone()) } else { let _ = d.publics.remove(name) } } } }
     fn has_public(name: str) -> bool { std.sync.Shared.with_mutex(data) { mut d => d.publics.contains(name) } }
     fn importer_of(id: str) -> Option<str> {

@@ -115,12 +115,21 @@ priv fn module_named(site: state.Site, file: str) -> str needs { state.State } {
 }
 
 /// Where a place of what the page got is in the source.
-priv fn original(site: state.Site, f: Frame) -> Frame needs { state.State } {
+priv fn original(site: state.Site, f: Frame) -> Frame needs { state.State, std.sys.Fs } {
     let id = module_named(site, f.file)
     let there = Frame { method: f.method.clone(), file: id.clone(), line: f.line, column: f.column }
     let .Some(asked) = state.State.url_of(id) else { return there }
     let .Some(built) = state.State.built(asked) else { return there }
-    let .Json(map) = built.map else { return there }
+    let map = match built.map {
+        .Json(m) => m
+        .InComment => maps.from_comment(built.map_comment) ?? { return there }
+        _ => {
+            let clean = url.clean(id).to_owned()
+            if deps.is_file(site.config, clean) {
+                (try std.sys.Fs.read_text("$clean.map")).ok() ?? { return there }
+            } else { return there }
+        }
+    }
     let .Some(o) = maps.trace(map, f.line, f.column) else { return there }
     Frame { method: if o.name.is_empty() { f.method.clone() } else { o.name.clone() }, file: conf.resolve_path(url.dir(url.clean(id)).to_owned(), o.source), line: o.line, column: o.column }
 }

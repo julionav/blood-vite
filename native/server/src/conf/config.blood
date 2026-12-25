@@ -126,6 +126,8 @@ pub struct Config {
     /// Hybrid JS plugin hook bridge metadata (`plugin-worker.mjs`)
     plugin_worker_script: str = ""
     plugin_env_hash: str = ""
+    plugin_bundled_config: str = ""
+    plugin_bundled_deps: Vec<str> = []
     custom_plugins: Vec<str> = []
     has_plugin_resolve_id: bool = false
     has_plugin_load: bool = false
@@ -1010,11 +1012,11 @@ priv fn validate_svelte_config(root: str, mode: str) -> str needs { tools.Native
     f.path
 }
 
-/// Mirrors `@sveltejs/vite-plugin-svelte`'s `buildExtraConfigForSvelte` for `optimizeDeps.include`.
+/// Mirrors `@sveltejs/vite-plugin-svelte`'s `buildExtraViteConfig` for `resolve.dedupe` and `optimizeDeps.include`.
 priv fn apply_svelte_defaults(mut c: Config) needs { std.sys.Fs } {
-    if c.optimize_exclude.contains("svelte") { return }
     let svelte_pkg = find_node_package(c.svelte, "svelte") ?? (find_node_package(c.root, "svelte") ?? { return })
     let .Some(manifest) = read_json("$svelte_pkg/package.json") else { return }
+    let include_opt = !c.optimize_exclude.contains("svelte")
     if manifest.get_view("exports") is .Some(std.json.Value.Object { keys, values }) {
         for i in 0..keys.len() {
             let exp_key: view str = keys[i]
@@ -1022,11 +1024,14 @@ priv fn apply_svelte_defaults(mut c: Config) needs { std.sys.Fs } {
             // Skip type-only exports (`{ "types": "..." }`).
             if values[i] is std.json.Value.Object { keys: ek, values: _ } && ek.len() == 1 && ek[0] == "types" { continue }
             let mapped = if exp_key.starts_with(".") { "svelte${exp_key[1..]}" } else { exp_key.to_owned() }
-            if mapped == "svelte/compiler" || mapped.ends_with("/server") || mapped.contains("/server/") { continue }
-            push_unique(mut c.optimize_include, mapped)
+            if mapped == "svelte/compiler" { continue }
+            push_unique(mut c.dedupe, mapped)
+            if include_opt && !mapped.ends_with("/server") && !mapped.contains("/server/") {
+                push_unique(mut c.optimize_include, mapped)
+            }
         }
     }
-    if manifest.get_view("dependencies") is .Some(deps_obj) && truthy(deps_obj, "clsx") {
+    if include_opt && manifest.get_view("dependencies") is .Some(deps_obj) && truthy(deps_obj, "clsx") {
         push_unique(mut c.optimize_include, "clsx")
     }
 }
@@ -1090,6 +1095,9 @@ priv fn apply_solid_defaults(mut c: Config) needs { std.sys.Fs } fails { Decline
             fail Decline { why: "`@solidjs/diagnostics`" }
         }
         set_define_if_missing(mut c.define, "__SOLID_SERVER_COMPONENTS__", "false")
+        for pkg in ["solid-js", "@solidjs/web", "@solidjs/signals"] {
+            if has_node_package(c.root, pkg) { push_unique(mut c.dedupe, pkg) }
+        }
         for inc in ["solid-js", "@solidjs/web", "solid-js/refresh", "solid-js/attribution", "@solidjs/web/performance-tracks"] {
             push_unique(mut c.optimize_include, inc)
         }

@@ -12,6 +12,7 @@ import path from "node:path";
 import { installed } from "../native/fixtures/harness.mjs";
 import { program, startCommand } from "./native.mjs";
 import { installAsVite, nativeProgram, repoRoot } from "./package.mjs";
+import { launchBrowser } from "./templates/projects.mjs";
 
 const nativeBin = nativeProgram();
 const packageDir = installAsVite();
@@ -300,6 +301,93 @@ export const replaceToken = (): Plugin => ({
     assert.match(js4, /REPLACED_B_V2/);
   } finally {
     await s3.stop();
+  }
+});
+
+await check("binary module disk cache hydrates cleanly, keeps WebSocket HMR & .map intact, and invalidates on edits/creates/tsconfig", async () => {
+  const dir = makeProject("module-disk-cache", {
+    "tsconfig.json": JSON.stringify({ compilerOptions: { target: "ES2022", jsx: "react-jsx", moduleResolution: "bundler" } }),
+    "index.html": '<!doctype html><html><head><title>ModCache</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>',
+    "src/App.tsx": `export function App() {
+  return <div id="greeting">HELLO_V1</div>;
+}
+`,
+    "src/main.tsx": `import { createRoot } from "react-dom/client";
+import { App } from "./App";
+createRoot(document.getElementById("root")!).render(<App />);
+`,
+    "vite.config.ts": `import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+export default defineConfig({ cacheDir: ".vite-cache", plugins: [react()] });
+`,
+  });
+
+  // 1. First boot loads the real app in Chromium so deps + .vite-cache/blood-modules/v2-*.bin are populated.
+  const browser = await launchBrowser();
+  try {
+    const s1 = await startCommand(nativeBin, dir, { args: ["--port", "0"], env: commonEnv, native: nativeBin });
+    try {
+      const p1 = await browser.newPage();
+      await p1.goto(s1.url, { waitUntil: "networkidle" });
+      assert.equal(await p1.locator("#greeting").textContent(), "HELLO_V1");
+      await p1.close();
+      await new Promise((r) => setTimeout(r, 350));
+    } finally {
+      await s1.stop();
+    }
+    const cacheDir = path.join(dir, ".vite-cache", "blood-modules");
+    const bins = fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).filter((f) => f.endsWith(".bin")) : [];
+    assert.ok(bins.length > 0, "expected binary module cache file in .vite-cache/blood-modules/");
+
+    // 2. Second boot hydrates from disk cache: verify .map before any JS fetch, 0 WebSocket/console errors, and live React Fast Refresh HMR!
+    const s2 = await startCommand(nativeBin, dir, { args: ["--port", "0"], env: commonEnv, native: nativeBin });
+    try {
+      const mapRes = await fetch(`${s2.url}src/App.tsx.map`);
+      assert.equal(mapRes.status, 200, "hydrated Mapped.InComment must still serve .map on demand");
+      const mapJson = JSON.parse(await mapRes.text());
+      assert.ok(typeof mapJson.mappings === "string" && mapJson.mappings.length > 0);
+
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(`pageerror:${e.message}`));
+      page.on("console", (m) => { if (m.type() === "error") errors.push(`console:${m.text()}`); });
+      await page.goto(s2.url, { waitUntil: "networkidle" });
+      assert.equal(await page.locator("#greeting").textContent(), "HELLO_V1");
+      assert.deepEqual(errors, [], `hydrated boot must have 0 browser/WebSocket errors: ${errors.join("; ")}`);
+
+      // Preserve window marker across live React Fast Refresh HMR on a hydrated module!
+      await page.evaluate(() => { window.__KEEP__ = "alive"; });
+      fs.writeFileSync(path.join(dir, "src/App.tsx"), 'export function App() {\n  return <div id="greeting">HELLO_HMR</div>;\n}\n');
+      await page.waitForFunction(() => document.getElementById("greeting")?.textContent === "HELLO_HMR", null, { timeout: 10_000 });
+      assert.equal(await page.evaluate(() => window.__KEEP__), "alive", "HMR on hydrated module must not full-reload");
+      assert.deepEqual(errors, [], `HMR must have 0 errors: ${errors.join("; ")}`);
+      await page.close();
+    } finally {
+      await s2.stop();
+    }
+  } finally {
+    await browser.close();
+  }
+
+  // 3. Edit src/App.tsx while server is stopped: per-module is_fresh must invalidate cleanly on boot.
+  fs.writeFileSync(path.join(dir, "src/App.tsx"), 'export function App() {\n  return <div id="greeting">HELLO_OFFLINE_EDIT</div>;\n}\n');
+  const s3 = await startCommand(nativeBin, dir, { args: ["--port", "0"], env: commonEnv, native: nativeBin });
+  try {
+    const js = await (await fetch(`${s3.url}src/App.tsx`)).text();
+    assert.match(js, /HELLO_OFFLINE_EDIT/);
+  } finally {
+    await s3.stop();
+  }
+
+  // 4. Create a shadowing file in watched dir while server is stopped: dir mtime guard must invalidate!
+  fs.writeFileSync(path.join(dir, "src/extra.ts"), "export const extra = 42;\n");
+  fs.writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", jsx: "react-jsx", moduleResolution: "bundler", strict: true } }));
+  const s4 = await startCommand(nativeBin, dir, { args: ["--port", "0"], env: commonEnv, native: nativeBin });
+  try {
+    const js = await (await fetch(`${s4.url}src/extra.ts`)).text();
+    assert.match(js, /extra = 42/);
+  } finally {
+    await s4.stop();
   }
 });
 

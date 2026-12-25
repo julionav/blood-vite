@@ -74,7 +74,7 @@ export async function createServer(inline = {}) {
   const close = async () => {
     if (!started) return;
     const { port, stop } = started;
-    note({ event: "side", side: "native", differences: wrong, events: started.events().map(({ config, ...e }) => e), wrong: started.who().wrong });
+    note({ event: "side", side: "native", differences: wrong, events: started.events().map(({ config, ...e }) => e), wrong: started.who({ allowPluginWorker: true }).wrong });
     started = undefined;
     await stop();
     // The next spec may get the same port.

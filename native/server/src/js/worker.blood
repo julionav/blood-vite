@@ -228,7 +228,7 @@ pub fn split_worker_request(id: str) -> (str, str) {
 }
 
 /// `fileToDevUrl` for a worker entry (no SVG/asset inlining, respects `public_dir` and `base`).
-pub fn worker_dev_url(site: state.Site, file: str, postfix: str, worker_type: str) -> str needs { state.State } {
+pub fn worker_dev_url(site: state.Site, file: str, postfix: str, worker_type: str, allow_file: bool = true) -> str needs { state.State } {
     let c = site.config
     let module = if !c.public_dir.is_empty() && url.is_in(c.public_dir, file) {
             "/${url.relative(c.public_dir, file)}"
@@ -238,8 +238,10 @@ pub fn worker_dev_url(site: state.Site, file: str, postfix: str, worker_type: st
             "/@fs$file"
         }
     let query = "worker_file&type=$worker_type"
-    state.State.allow(file)
-    state.State.allow(url.inject("$file$postfix", query))
+    if allow_file {
+        state.State.allow(file)
+        state.State.allow(url.inject("$file$postfix", query))
+    }
     let browser = resolve.browser_url(c, module)
     url.encode_path(url.inject("$browser$postfix", query))
 }
@@ -247,7 +249,7 @@ pub fn worker_dev_url(site: state.Site, file: str, postfix: str, worker_type: st
 /// Generates the `?worker` / `?sharedworker` wrapper module code (or `?worker&url`).
 pub fn worker_module(site: state.Site, id: str) -> str needs { state.State } {
     let (file, postfix) = split_worker_request(id)
-    let dev_url = worker_dev_url(site, file, postfix, "module")
+    let dev_url = worker_dev_url(site, file, postfix, "module", false)
     let quoted = text.quote(dev_url)
     if url.has_word(id, "url") { return "export default $quoted" }
     let ctor = if url.has(id, "sharedworker") { "SharedWorker" } else { "Worker" }

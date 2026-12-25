@@ -244,17 +244,18 @@ priv fn version_of(id: str) -> str {
     id[at + 3..end].clone()
 }
 
-priv struct Dependency { code: str, map: Option<str> }
+priv struct Dependency { code: str, has_map: bool, stamp: Option<graph.Stamp> }
 
 /// `vite:optimized-deps`: a file of a bundle that is there. `State.park` waited for it.
 priv fn dependency(id: str, file: str, waited: bool) -> Dependency needs { state.State, std.sys.Fs } fails { Missing } {
     let version = version_of(id)
     if !waited && !version.is_empty() && state.State.dep_at(file) is .Some(d) && d.version != version { fail outdated(id) }
+    let stamp = stamp_of(file)
     let code = std.sys.Fs.read_text(file) catch { _ => {
         if !version.is_empty() { fail outdated(id) }
         fail Missing { message: "The file does not exist at \"$id\" which is in the optimize deps directory. The dependency might be incompatible with the dep optimizer. Try adding it to `optimizeDeps.exclude`.", status: 404 }
     } }
-    Dependency { code, map: (try std.sys.Fs.read_text("$file.map")).ok() }
+    Dependency { code, has_map: conf.is_file("$file.map"), stamp }
 }
 
 /// `asked` is the URL, `id` what it was resolved to. `for_page` when a page asks, and not Vite itself.
@@ -266,13 +267,18 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
 
     let source: str = ""
     let mapped = graph.Mapped.Missing
+    let dep_map_url: str = ""
     let is_code = true
     let is_dep = deps.is_file(site.config, file)
     let is_wasm_mod = false
     if is_dep {
         let d = dependency(id, file, waited)?
         source = d.code
-        if d.map is .Some(m) { mapped = .Json(m) }
+        if d.stamp is .Some(st) { files.push(st) }
+        if d.has_map {
+            mapped = .Empty
+            dep_map_url = "\n//# sourceMappingURL=${url.base_name(file)}.map"
+        }
     } else if id == react.RUNTIME {
         source = react.runtime(site.config) ?? { fail not_there(site, asked, id) }
     } else if id == "\0${react.PREAMBLE}" {
@@ -317,33 +323,14 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         files.push(l.stamp)
     } else if js.is_worker_wrapper(id) {
         let disk = file_of(site, id)
-        if !may_load(site, disk) { fail not_there(site, asked, id) }
         if stamp_of(disk) is .Some(st) { files.push(st) }
         source = js.worker_module(site, id)
         mapped = .Empty
         is_code = false
-    } else if url.has_word(id, "url") || (file.ends_with(".wasm") && url.has_word(id, "inline") && !url.has_word(id, "init") && !url.has_word(id, "source") && !url.has(id, "vite-wasm-instance")) || url.is_asset(file) {
+    } else if url.has_word(id, "url") || (file.ends_with(".wasm") && url.has_word(id, "inline") && !url.has_word(id, "init") && !url.has_word(id, "source") && !url.has(id, "vite-wasm-instance")) {
         let l = load(file_of(site, id)) ?? { fail not_there(site, asked, id) }
         source = "export default ${text.quote(url.encode_path(asset(site, id, move l, mut files)))}"
         is_code = false
-    } else if file.ends_with(".wasm") {
-        let is_pub = resolve.is_public(site, file)
-        let disk = if is_pub { "${site.config.public_dir}$file" } else { file.clone() }
-        if !is_pub && !may_load(site, disk) { fail not_there(site, asked, id) }
-        let l = load(disk) ?? { fail not_there(site, asked, id) }
-        files.push(l.stamp)
-        let wasm_url = if url.has_word(id, "inline") {
-            data_url(file, l.bytes)
-        } else {
-            let root = site.config.root
-            let mod_url = if is_pub { file.clone() } else if file.starts_with("$root/") { file[root.len()..].clone() } else { "/@fs$file" }
-            url.encode_path(resolve.browser_url(site.config, mod_url))
-        }
-        source = js.wasm_module(id, file, l.bytes, text.quote(wasm_url)) catch {
-            js.WasmError { message } => fail js.broken("vite:wasm-helper", "Failed to parse WASM file \"$file\": $message", id, "", .None)
-        }
-        mapped = .Empty
-        is_wasm_mod = true
     } else {
         let custom_loaded: Option<plugins.LoadedModule> = if site.config.has_plugin_load {
             plugins.Worker.load_module(site.config, id)
@@ -351,6 +338,28 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         if custom_loaded is .Some(lm) {
             source = lm.code
             if lm.map is .Some(m) { mapped = .Json(m) }
+        } else if !id.starts_with("\0") && url.is_asset(file) {
+            let l = load(file_of(site, id)) ?? { fail not_there(site, asked, id) }
+            source = "export default ${text.quote(url.encode_path(asset(site, id, move l, mut files)))}"
+            is_code = false
+        } else if file.ends_with(".wasm") {
+            let is_pub = resolve.is_public(site, file)
+            let disk = if is_pub { "${site.config.public_dir}$file" } else { file.clone() }
+            if !is_pub && !may_load(site, disk) { fail not_there(site, asked, id) }
+            let l = load(disk) ?? { fail not_there(site, asked, id) }
+            files.push(l.stamp)
+            let wasm_url = if url.has_word(id, "inline") {
+                data_url(file, l.bytes)
+            } else {
+                let root = site.config.root
+                let mod_url = if is_pub { file.clone() } else if file.starts_with("$root/") { file[root.len()..].clone() } else { "/@fs$file" }
+                url.encode_path(resolve.browser_url(site.config, mod_url))
+            }
+            source = js.wasm_module(id, file, l.bytes, text.quote(wasm_url)) catch {
+                js.WasmError { message } => fail js.broken("vite:wasm-helper", "Failed to parse WASM file \"$file\": $message", id, "", .None)
+            }
+            mapped = .Empty
+            is_wasm_mod = true
         } else {
             if !may_load(site, file) { fail not_there(site, asked, id) }
             let l = load(file) ?? { fail not_there(site, asked, id) }
@@ -622,7 +631,8 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     }
     if code == original && !url.is_html_proxy(id) && !is_dep && !has_input_map { mapped = if mapped is .Empty { .Empty } else { .Missing } }
     if mapped is .Json(m) { mapped = final_map(m, file) }
-    let map_comment = if mapped is .Json(m) { maps.comment(m) } else { "" }
+    let map_comment = if !dep_map_url.is_empty() { dep_map_url } else if mapped is .Json(m) { maps.comment(m) } else { "" }
+    if mapped is .Json(_) && !map_comment.is_empty() { mapped = .InComment }
     Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, map_comment, is_css: false, files, links }, warm }
 }
 

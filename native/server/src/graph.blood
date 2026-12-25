@@ -16,6 +16,8 @@ pub enum Mapped {
     Missing
     /// There is none to be.
     Empty
+    /// JSON sourcemap stored as base64 in `Built.map_comment`; decoded on demand for `.map` / `forwardConsole`.
+    InComment
     Json(str)
 }
 

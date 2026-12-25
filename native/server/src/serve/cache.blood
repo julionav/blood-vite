@@ -1,0 +1,288 @@
+/// Sound binary transformed-module disk cache (`<cacheDir>/blood-modules/v1-<key>.bin`).
+/// Eliminates Oxc transform, oxc_resolver, sourcemap base64, and dep-parse CPU contention on
+/// fresh server boots while staying 100% sound via config/deps/env keys, directory mtime guards
+/// (catching creates/deletes/renames), and per-module `is_fresh(files)` stamp verification.
+namespace serve
+
+priv const MODULE_CACHE_MAGIC: str = "BVMC"
+priv const MODULE_CACHE_VERSION: u32 = 2
+
+priv fn module_cache_enabled(c: conf.Config) -> bool {
+    !c.force && !c.cache_dir.is_empty() && !c.has_plugin_resolve_id && !c.has_plugin_load && c.tanstack_start.is_empty()
+}
+
+priv fn module_cache_path(c: conf.Config, deps_ver: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str("v$MODULE_CACHE_VERSION\0${conf.VERSION}\0${c.version}\0${c.package}\0${c.root}\0${c.base}\0${c.mode}\0${c.node_env}\0${c.config_file}\0${c.seen}\0${c.plugin_env_hash}\0$deps_ver\0")
+    out.push_str("${c.react}\0${c.preact}\0${c.vue}\0${c.svelte}\0${c.solid}\0${c.solid_kind}\0${c.tailwind}\0${c.tsconfig_paths}\0${c.tsconfig_paths_plugin}\0${c.fs_strict}\0${c.inline_limit}\0")
+    out.push_str(c.define_code())
+    out.push_byte('\0')
+    out.push_str(c.env_code())
+    out.push_byte('\0')
+    for a in c.aliases { out.push_str("${a.find}=${a.to}\0") }
+    for d in c.dedupe { out.push_str("$d\0") }
+    for f in c.fs_allow { out.push_str("A:$f\0") }
+    for f in c.fs_deny { out.push_str("D:$f\0") }
+    let key = text.hash(text.of(move out), 16)
+    "${c.cache_dir}/blood-modules/v$MODULE_CACHE_VERSION-$key.bin"
+}
+
+priv fn dir_mtime_ns(dir: str) -> Option<i64> needs { std.sys.Fs } {
+    let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir))).ok() ?? { return .None }
+    if s.kind != .Dir { return .None }
+    .Some(s.modified.ns)
+}
+
+priv fn push_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+}
+
+priv fn push_str_vec(mut out: std.bytes.Bytes, xs: Vec<str>) {
+    out.push_u32_le(xs.len().to_u32())
+    for x in xs { push_str(mut out, x) }
+}
+
+priv struct BinReader {
+    data: Vec<u8>
+    at: u64
+}
+
+priv fn BinReader.u8(mut r: BinReader) -> Option<u8> {
+    if r.at >= r.data.len() { return .None }
+    let v = r.data[r.at]
+    r.at += 1
+    .Some(v)
+}
+
+priv fn BinReader.u32(mut r: BinReader) -> Option<u32> {
+    if r.at + 4 > r.data.len() { return .None }
+    let a = r.data[r.at].to_u64()
+    let b = r.data[r.at + 1].to_u64() << 8
+    let c = r.data[r.at + 2].to_u64() << 16
+    let d = r.data[r.at + 3].to_u64() << 24
+    r.at += 4
+    .Some((a | b | c | d).to_u32())
+}
+
+priv fn BinReader.u64(mut r: BinReader) -> Option<u64> {
+    let lo = r.u32()?.to_u64()
+    let hi = r.u32()?.to_u64()
+    .Some(lo | (hi << 32))
+}
+
+priv fn BinReader.i64(mut r: BinReader) -> Option<i64> {
+    .Some(r.u64()?.to_i64())
+}
+
+priv fn BinReader.str(mut r: BinReader) -> Option<str> {
+    let n = r.u32()?.to_u64()
+    if r.at + n > r.data.len() { return .None }
+    let s = std.text.from_utf8_lossy(r.data.view_of()[r.at..r.at + n])
+    r.at += n
+    .Some(s)
+}
+
+priv fn BinReader.str_vec(mut r: BinReader) -> Option<Vec<str>> {
+    let n = r.u32()?.to_u64()
+    let out: Vec<str> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(r.str()?) }
+    .Some(move out)
+}
+
+/// Loads and hydrates the transformed-module disk cache into `state.State` if all directory stamps
+/// match. Returns the number of hydrated modules (0 on miss or invalidation).
+pub fn load_module_cache(site: state.Site) -> u64 needs { state.State, std.sys.Fs, std.sys.Clock } {
+    let c = site.config
+    if !module_cache_enabled(c) { return 0 }
+    let deps_ver = state.State.deps_version()
+    let path = module_cache_path(c, deps_ver)
+    let bytes = (try std.sys.Fs.read(path)).ok() ?? { return 0 }
+    if bytes.len() < 12 { return 0 }
+    if std.text.from_utf8_lossy(bytes.view_of()[0..4]) != MODULE_CACHE_MAGIC { return 0 }
+    let r = BinReader { data: move bytes, at: 4 }
+    let ver = r.u32() ?? { return 0 }
+    if ver != MODULE_CACHE_VERSION { return 0 }
+
+    // Verify every directory mtime and watched config file stamp before trusting any cached module resolution.
+    let dir_count = (r.u32() ?? { return 0 }).to_u64()
+    for _ in 0..dir_count {
+        let dir = r.str() ?? { return 0 }
+        let mtime = r.i64() ?? { return 0 }
+        if dir_mtime_ns(dir) != .Some(mtime) { return 0 }
+    }
+    let meta_count = (r.u32() ?? { return 0 }).to_u64()
+    for _ in 0..meta_count {
+        let fp = r.str() ?? { return 0 }
+        let flen = r.u64() ?? { return 0 }
+        let fchg = r.i64() ?? { return 0 }
+        let fino = r.u64() ?? { return 0 }
+        if stamp_of(fp) != .Some(graph.Stamp { path: fp, len: flen, changed: fchg, inode: fino }) { return 0 }
+    }
+
+    let allowed = r.str_vec() ?? { return 0 }
+    let mod_count = (r.u32() ?? { return 0 }).to_u64()
+    let mods: Vec<state.CachedMod> = Vec.with_capacity(mod_count)
+    for _ in 0..mod_count {
+        let mod_url = r.str() ?? { return 0 }
+        let id = r.str() ?? { return 0 }
+        let code = r.str() ?? { return 0 }
+        let map_comment = r.str() ?? { return 0 }
+        let map_kind = r.u8() ?? { return 0 }
+        let etag = r.str() ?? { return 0 }
+        let fcount = (r.u32() ?? { return 0 }).to_u64()
+        let files: Vec<graph.Stamp> = Vec.with_capacity(fcount)
+        for _ in 0..fcount {
+            let fp = r.str() ?? { return 0 }
+            let flen = r.u64() ?? { return 0 }
+            let fchg = r.i64() ?? { return 0 }
+            let fino = r.u64() ?? { return 0 }
+            files.push(graph.Stamp { path: fp, len: flen, changed: fchg, inode: fino })
+        }
+        let lcount = (r.u32() ?? { return 0 }).to_u64()
+        let links: Vec<graph.Link> = Vec.with_capacity(lcount)
+        for _ in 0..lcount {
+            let lfrom = r.u64() ?? { return 0 }
+            let lto = r.u64() ?? { return 0 }
+            let lmod = r.str() ?? { return 0 }
+            let ldir = (r.u8() ?? { return 0 }) != 0
+            links.push(graph.Link { from: lfrom, to: lto, module: lmod, direct: ldir })
+        }
+        let imported = r.str_vec() ?? { return 0 }
+        let direct = r.str_vec() ?? { return 0 }
+        let accepted = r.str_vec() ?? { return 0 }
+        let self_accepting = (r.u8() ?? { return 0 }) != 0
+        let mapped = if map_kind == 1 { graph.Mapped.Empty }
+            else if map_kind == 2 { graph.Mapped.InComment }
+            else { graph.Mapped.Missing }
+        mods.push(state.CachedMod {
+            url: mod_url
+            id
+            built: graph.Built { code, map: mapped, map_comment, etag, is_css: false, files, links }
+            imported
+            direct
+            accepted
+            self_accepting
+        })
+    }
+    if mods.is_empty() { return 0 }
+    state.State.hydrate_cache(state.CacheSnapshot { mods, allowed }, c.root, js.now())
+}
+
+priv fn watch_dir(d: str, mut seen_dirs: Set<str>, mut dirs: Vec<(str, i64)>, mut meta_files: Vec<graph.Stamp>) needs { std.sys.Fs } {
+    if d.is_empty() || !seen_dirs.insert(d.clone()) { return }
+    if dir_mtime_ns(d) is .Some(mt) { dirs.push((d.clone(), mt)) }
+    for name in ["package.json", "tsconfig.json", "tsconfig.app.json", "jsconfig.json"] {
+        let p = "$d/$name"
+        if stamp_of(p) is .Some(st) { meta_files.push(st) }
+    }
+}
+
+/// Atomically persists the current cacheable module graph to disk.
+pub fn save_module_cache(site: state.Site) needs { state.State, std.sys.Fs } {
+    let c = site.config
+    if !module_cache_enabled(c) { return }
+    let snap = state.State.snapshot_cache()
+    if snap.mods.is_empty() { return }
+    let deps_ver = state.State.deps_version()
+    let path = module_cache_path(c, deps_ver)
+    let dir: str = url.dir(path).to_owned()
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return }
+
+    let seen_dirs: Set<str> = Set.new()
+    let dirs: Vec<(str, i64)> = []
+    let meta_files: Vec<graph.Stamp> = []
+    watch_dir(c.root, mut seen_dirs, mut dirs, mut meta_files)
+    if !c.workspace.is_empty() { watch_dir(c.workspace, mut seen_dirs, mut dirs, mut meta_files) }
+    for m in snap.mods {
+        for st in m.built.files {
+            if deps.is_file(c, st.path) { continue }
+            let d: str = url.dir(st.path).to_owned()
+            while !d.is_empty() && d != "/" {
+                if seen_dirs.contains(d) { break }
+                watch_dir(d, mut seen_dirs, mut dirs, mut meta_files)
+                if d == c.root || d == c.workspace { break }
+                let parent: str = url.dir(d).to_owned()
+                if parent == d || parent.is_empty() { break }
+                if !c.workspace.is_empty() && !url.is_in(c.workspace, parent) && !url.is_in(c.root, parent) { break }
+                d = parent
+            }
+        }
+    }
+
+    let out = std.bytes.Bytes.with_capacity(snap.mods.len() * 4096 + 4096)
+    out.push_str(MODULE_CACHE_MAGIC)
+    out.push_u32_le(MODULE_CACHE_VERSION)
+    out.push_u32_le(dirs.len().to_u32())
+    for (d, mt) in dirs {
+        push_str(mut out, d)
+        out.push_u64_le(mt.to_u64())
+    }
+    out.push_u32_le(meta_files.len().to_u32())
+    for st in meta_files {
+        push_str(mut out, st.path)
+        out.push_u64_le(st.len)
+        out.push_u64_le(st.changed.to_u64())
+        out.push_u64_le(st.inode)
+    }
+    push_str_vec(mut out, snap.allowed)
+    out.push_u32_le(snap.mods.len().to_u32())
+    for m in snap.mods {
+        push_str(mut out, m.url)
+        push_str(mut out, m.id)
+        push_str(mut out, m.built.code)
+        push_str(mut out, m.built.map_comment)
+        let map_kind: u8 = match m.built.map {
+            .Empty => 1
+            .InComment => 2
+            .Json(_) => 2
+            .Missing => 0
+        }
+        out.push_byte(map_kind)
+        push_str(mut out, m.built.etag)
+        out.push_u32_le(m.built.files.len().to_u32())
+        for st in m.built.files {
+            push_str(mut out, st.path)
+            out.push_u64_le(st.len)
+            out.push_u64_le(st.changed.to_u64())
+            out.push_u64_le(st.inode)
+        }
+        out.push_u32_le(m.built.links.len().to_u32())
+        for l in m.built.links {
+            out.push_u64_le(l.from)
+            out.push_u64_le(l.to)
+            push_str(mut out, l.module)
+            out.push_byte(if l.direct { 1 } else { 0 })
+        }
+        push_str_vec(mut out, m.imported)
+        push_str_vec(mut out, m.direct)
+        push_str_vec(mut out, m.accepted)
+        out.push_byte(if m.self_accepting { 1 } else { 0 })
+    }
+    let _ = try std.sys.Fs.write_atomic(path, out.view_of())
+}
+
+/// Waits for the initial module burst to settle idle, then saves the transformed-module disk cache
+/// in the background so subsequent server boots skip Oxc/oxc_resolver even after SIGKILL.
+pub fn save_module_cache_when_idle(site: state.Site, hydrated: u64) needs { state.State, std.sys.Fs, std.sys.Clock } {
+    if !module_cache_enabled(site.config) { return }
+    let last_count: u64 = 0
+    let idle_since: u64 = 0
+    let saved_at: u64 = 0
+    while !state.State.is_over() {
+        std.sys.Clock.sleep(std.time.millis(50))
+        let s = state.State.stir()
+        if s.busy || s.count != last_count {
+            last_count = s.count
+            idle_since = std.sys.Clock.now()
+            continue
+        }
+        if last_count == 0 || last_count == saved_at { continue }
+        if hydrated > 0 && last_count < 8 { continue }
+        if std.sys.Clock.now() - idle_since >= 250000000 {
+            save_module_cache(site)
+            saved_at = last_count
+            return
+        }
+    }
+}

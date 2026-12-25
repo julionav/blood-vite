@@ -467,7 +467,10 @@ priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fa
             let wanted = if kind == "style" && url.is_css(module) && !url.is_direct(module) { url.inject(module, "direct") } else { module }
             if kind == "module" || kind == "script" || url.is_js(decoded) || url.is_import(decoded) || url.is_css(decoded) {
                 let found = try { resolve.find(site, wanted, "${site.config.root}/index.html")? } catch { state.Unsupported { .. } => .None }
-                if found is .Some(id) { serve.allow_if_outside(site, id) }
+                if found is .Some(id) {
+                    serve.allow_if_outside(site, id)
+                    if kind == "style" && url.is_css(decoded) { warm.push(wanted) }
+                }
             }
         }
     }
@@ -490,6 +493,58 @@ priv fn put_script(s: str, script: str) -> str {
     if find_tag(s, "html") is .Some((_, end)) { return "${s[0..end]}\n$tag${s[end..]}" }
     for i in 0..s.len() { if s.byte(i) == '<' && same_word(s, i, "<!doctype html>") { return "${s[0..i + 15]}\n$tag${s[i + 15..]}" } }
     "$tag$s"
+}
+
+/// Extracts top-level module script and cached stylesheet URLs from `index.html` for silent boot-time pre-warming.
+pub fn boot_entry_urls(site: state.Site) -> Vec<str> needs { state.State, std.sys.Fs } {
+    let file = "${site.config.root}/index.html"
+    let s = (try std.sys.Fs.read_text(file)).ok() ?? { return [] }
+    let warm_css = site.config.tailwind.is_empty() || conf.is_dir("${site.config.cache_dir}/blood-tailwind")
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let .Some(open) = text.find(s, "<", at) else { break }
+        at = open + 1
+        if at >= s.len() { break }
+        if s[at..].starts_with("!--") {
+            let .Some(end) = text.find(s, "-->", at + 3) else { break }
+            at = end + 3
+            continue
+        }
+        let b = s.byte(at)
+        if b == '!' || b == '?' || b == '/' { continue }
+        let name_at = at
+        while at < s.len() && text.space_at(s, at) == 0 && s.byte(at) != '/' && s.byte(at) != '>' { at += 1 }
+        let tag = text.lower(s[name_at..at])
+        if tag != "script" && tag != "link" { continue }
+        let attrs: Vec<Attr> = []
+        let next_at = (try read_tag(s, at, mut attrs)).ok() ?? { break }
+        at = next_at
+        if attr_of(attrs, "vite-ignore").is_some() { continue }
+        if tag == "script" {
+            let kind = if attr_of(attrs, "type") is .Some(i) { attrs[i].value.clone() } else { "" }
+            if kind != "module" { continue }
+            let .Some(si) = attr_of(attrs, "src") else { continue }
+            if request_url(attrs[si].value, site.config.base, "/") is .Some(asked) {
+                let decoded = (try url.decode(asked)).ok() ?? asked
+                let module = url.unwrap_id(decoded)
+                if (url.is_js(decoded) || url.is_css(decoded)) && !resolve.is_public(site, decoded) && !out.contains(module) {
+                    out.push(module)
+                }
+            }
+        } else if tag == "link" && warm_css && link_kind(attrs) == "style" {
+            let .Some(hi) = attr_of(attrs, "href") else { continue }
+            if request_url(attrs[hi].value, site.config.base, "/") is .Some(asked) {
+                let decoded = (try url.decode(asked)).ok() ?? asked
+                let module = url.unwrap_id(decoded)
+                if url.is_css(decoded) && !resolve.is_public(site, decoded) {
+                    let direct = if url.is_direct(module) { module } else { url.inject(module, "direct") }
+                    if !out.contains(direct) { out.push(direct) }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// `<name[^>]*>`, in any case: where it starts and ends.

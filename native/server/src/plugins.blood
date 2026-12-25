@@ -8,6 +8,170 @@ namespace plugins
 
 priv const HOOK_CACHE_VERSION: u64 = 1
 
+/// Gives the C address of the fast native config bundler hook.
+pub shareable extern service Hooks {
+    @c_symbol("blood_vite_conf_hook")
+    fn conf_hook() -> std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>
+}
+
+priv const VITE_CONFIG_SHIM: str = """
+import fs from "node:fs";
+import path from "node:path";
+
+export function defineConfig(c) { return c; }
+export function normalizePath(p) { return p.replace(/\\\\/g, "/"); }
+const _needVite = () => { throw new Error("__BV_NEED_REAL_VITE__"); };
+export const build = _needVite;
+export const createBuilder = _needVite;
+export const createServer = _needVite;
+export const preview = _needVite;
+export const resolveConfig = _needVite;
+export const loadConfigFromFile = _needVite;
+export const mergeConfig = _needVite;
+export const createFilter = _needVite;
+export const searchForWorkspaceRoot = _needVite;
+export const createLogger = _needVite;
+export const send = _needVite;
+export const transformWithOxc = _needVite;
+export const transformWithEsbuild = _needVite;
+export const formatPostcssSourceMap = _needVite;
+export const preprocessCSS = _needVite;
+export const optimizeDeps = _needVite;
+export const version = "8.4.5";
+
+function parseEnvContent(raw) {
+  const out = {};
+  const lines = raw.replace(/\\r\\n?/g, "\\n").split("\\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    const cleaned = line.startsWith("export ") ? line.slice(7).trim() : line;
+    const eq = cleaned.indexOf("=");
+    if (eq <= 0) continue;
+    const key = cleaned.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$$/.test(key)) continue;
+    let val = cleaned.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")) || (val.startsWith("`") && val.endsWith("`"))) {
+      const q = val[0];
+      val = val.slice(1, -1);
+      if (q === '"') val = val.replace(/\\\\n/g, "\\n").replace(/\\\\r/g, "\\r").replace(/\\\\t/g, "\\t");
+    } else {
+      const hash = val.indexOf(" #");
+      if (hash >= 0) val = val.slice(0, hash).trim();
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
+function expandEnv(parsed, processEnv) {
+  const merged = { ...parsed, ...processEnv };
+  const resolve = (val, seen) => val.replace(/\\$$\\{([A-Za-z_][A-Za-z0-9_]*)\\}|\\$$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, b) => {
+    const k = a || b;
+    if (seen.has(k)) return "";
+    const next = merged[k];
+    if (next === undefined) return "";
+    seen.add(k);
+    const out = resolve(String(next), seen);
+    seen.delete(k);
+    return out;
+  });
+  for (const k of Object.keys(parsed)) {
+    if (!(k in processEnv)) parsed[k] = resolve(parsed[k], new Set([k]));
+  }
+  return parsed;
+}
+
+export function loadEnv(mode, envDir, prefixes = "VITE_") {
+  if (mode === "local") throw new Error("'local' cannot be used as a mode name.");
+  const list = Array.isArray(prefixes) ? prefixes : [prefixes];
+  const files = [".env", ".env.local", `.env.$${mode}`, `.env.$${mode}.local`];
+  const parsed = {};
+  for (const f of files) {
+    const full = path.resolve(envDir, f);
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
+    Object.assign(parsed, parseEnvContent(fs.readFileSync(full, "utf8")));
+  }
+  expandEnv(parsed, process.env);
+  const env = {};
+  const matches = (k) => list.some((p) => k.startsWith(p));
+  for (const [k, v] of Object.entries(parsed)) { if (matches(k)) env[k] = v; }
+  for (const [k, v] of Object.entries(process.env)) { if (v !== undefined && matches(k)) env[k] = v; }
+  return env;
+}
+"""
+
+priv fn is_node_builtin(id: str) -> bool {
+    if id.starts_with("node:") { return true }
+    match id {
+        "assert" | "assert/strict" | "async_hooks" | "buffer" | "child_process" | "cluster" | "console" | "constants" | "crypto"
+        | "dgram" | "diagnostics_channel" | "dns" | "dns/promises" | "domain" | "events" | "fs" | "fs/promises" | "http" | "http2"
+        | "https" | "inspector" | "inspector/promises" | "module" | "net" | "os" | "path" | "path/posix" | "path/win32" | "perf_hooks"
+        | "process" | "punycode" | "querystring" | "readline" | "readline/promises" | "repl" | "stream" | "stream/consumers"
+        | "stream/promises" | "stream/web" | "string_decoder" | "sys" | "timers" | "timers/promises" | "tls" | "trace_events" | "tty"
+        | "url" | "util" | "util/types" | "v8" | "vm" | "wasi" | "worker_threads" | "zlib" => true
+        _ => false
+    }
+}
+
+priv fn is_external_config_pkg(id: str) -> bool {
+    if is_node_builtin(id) { return true }
+    if id.starts_with("@tailwindcss/") || id.starts_with("@vitejs/") || id.starts_with("@sveltejs/") || id.starts_with("@solidjs/") || id.starts_with("@preact/") || id.starts_with("@tanstack/") || id.starts_with("@parcel/") || id.starts_with("@swc/") || id.starts_with("@oxc") || id.starts_with("@rolldown/") || id.starts_with("@esbuild/") {
+        return true
+    }
+    match id {
+        "tailwindcss" | "vite-plugin-solid" | "vite-tsconfig-paths" | "esbuild" | "rolldown" | "lightningcss" | "sass" | "sass-embedded" | "postcss" | "fsevents" | "sharp" | "canvas" | "vue" | "svelte" | "solid-js" | "react" | "react-dom" | "preact" => true
+        _ => false
+    }
+}
+
+@c_fn("blood_vite_conf_hook")
+pub fn conf_hook(_user: u64, asked: u32, a: [u8], b: [u8], flags: u32, answer: u64) -> u32 needs { tools.Native } {
+    let to = tools.Answer.of(answer)
+    let id = std.text.from_utf8_lossy(a)
+    if asked == tools.ASK_RESOLVE {
+        if (flags & 16) != 0 { return tools.NO_ANSWER }
+        if id == "vite" {
+            to.set(.Main, "\0bv-vite-shim")
+            return tools.ANSWERED
+        }
+        if id.starts_with(".") || id.starts_with("/") { return tools.NO_ANSWER }
+        if is_external_config_pkg(id) {
+            to.set(.Main, id)
+            to.set(.External, "external")
+            return tools.ANSWERED
+        }
+        return tools.NO_ANSWER
+    }
+    if asked == tools.ASK_LOAD {
+        if id == "\0bv-vite-shim" {
+            to.set(.Main, VITE_CONFIG_SHIM)
+            to.set(.ModuleType, "js")
+            return tools.ANSWERED
+        }
+        return tools.NO_ANSWER
+    }
+    if asked == tools.ASK_TRANSFORM && id.starts_with("/") && !id.contains("/node_modules/") {
+        let code = std.text.from_utf8_lossy(b)
+        if code.contains("__dirname") || code.contains("__filename") || code.contains("require(") {
+            to.set(.Main, "cjs globals")
+            return tools.ANSWERED_ERROR
+        }
+        if code.contains("import.meta.dirname") || code.contains("import.meta.filename") || code.contains("import.meta.url") {
+            let dir_lit = text.quote(url.dir(id).to_owned())
+            let file_lit = text.quote(id)
+            let url_lit = text.quote("file://${url.encode(id)}")
+            let next = code
+                .replace("import.meta.dirname", dir_lit)
+                .replace("import.meta.filename", file_lit)
+                .replace("import.meta.url", url_lit)
+            to.set(.Main, next)
+            return tools.ANSWERED
+        }
+    }
+    tools.NO_ANSWER
+}
+
 pub struct Resolved {
     id: str
     external: bool
@@ -50,7 +214,9 @@ priv struct HookCache {
 
 /// Service owning the lazy persistent Node plugin worker process and its sound hook cache.
 pub shareable service Worker default Off {
-    fn load_config(script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str
+    fn conf_hook() -> Option<std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>>
+    fn load_config(script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str, bundled_config: str, bundled_deps: Vec<str>) -> str
+    fn load_cache(c: conf.Config)
     fn warmup(c: conf.Config)
     fn shutdown()
     fn transform_html(c: conf.Config, stage: str, html: str, html_path: str, filename: str, original_url: str) -> str fails { state.Unsupported }
@@ -178,7 +344,7 @@ pub fn resolve_script(package_dir: str) -> str needs { std.sys.Fs, std.sys.Env }
 /// Live worker layer: keeps a lock-separate sound hook cache so warm page loads serve HTML and
 /// unchanged modules in microseconds without blocking on Node, while a single persistent
 /// `node plugin-worker.mjs` handles misses and live edits and tears down cleanly in `defer`.
-pub layer Live(node: str): Worker needs { std.sys.Process, std.sys.Fs } {
+pub layer Live(node: str, hook: std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>): Worker needs { std.sys.Process, std.sys.Fs } {
     let slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>> = std.sync.Shared.new_mutex<WorkerSlot>(WorkerSlot {
         children: Vec.new_linear<std.sys.IoChild>()
         next_id: 1
@@ -196,10 +362,18 @@ pub layer Live(node: str): Worker needs { std.sys.Process, std.sys.Fs } {
     defer close_cache(move cache)
     defer close_slot(move slot)
 
-    fn load_config(script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str {
+    fn conf_hook() -> Option<std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>> {
+        .Some(hook)
+    }
+
+    fn load_config(script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str, bundled_config: str, bundled_deps: Vec<str>) -> str {
         std.sync.Shared.with_mutex(slot) { mut s =>
-            run_load_config(mut s, node, script, package_dir, config_file, root, mode, cli_mode)
+            run_load_config(mut s, node, script, package_dir, config_file, root, mode, cli_mode, bundled_config, bundled_deps)
         }
+    }
+
+    fn load_cache(c: conf.Config) {
+        std.sync.Shared.with_mutex(cache) { mut hc => ensure_cache_loaded(mut hc, c) }
     }
 
     fn warmup(c: conf.Config) {
@@ -291,7 +465,9 @@ pub layer Live(node: str): Worker needs { std.sys.Process, std.sys.Fs } {
 
 /// No-op layer for unit tests that do not spawn Node.
 pub layer Off: Worker {
-    fn load_config(_script: str, _package_dir: str, _config_file: str, _root: str, _mode: str, _cli_mode: str) -> str { "" }
+    fn conf_hook() -> Option<std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>> { .None }
+    fn load_config(_script: str, _package_dir: str, _config_file: str, _root: str, _mode: str, _cli_mode: str, _bundled_config: str, _bundled_deps: Vec<str>) -> str { "" }
+    fn load_cache(_c: conf.Config) {}
     fn warmup(_c: conf.Config) {}
     fn shutdown() {}
     fn transform_html(_c: conf.Config, _stage: str, html: str, _html_path: str, _filename: str, _original_url: str) -> str fails { state.Unsupported } { html.clone() }
@@ -313,10 +489,14 @@ priv fn drain_children(mut s: WorkerSlot) needs { std.sys.Process } {
     s.pending.clear()
 }
 
-priv fn spawn_worker(node: str, script: str, cwd: str) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+priv fn spawn_worker(node: str, script: str, cwd: str) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Fs } {
     if script.is_empty() { return .None }
     let cmd = std.sys.command("/usr/bin/env")
-    cmd.args = [node.clone(), script.clone()]
+    if conf.is_dir("$cwd/node_modules") {
+        cmd.args = ["NODE_COMPILE_CACHE=$cwd/node_modules/.vite/blood-node-cache", node.clone(), script.clone()]
+    } else {
+        cmd.args = [node.clone(), script.clone()]
+    }
     cmd.cwd = cwd.clone()
     let opts = std.sys.SpawnOptions {
         stdin: .Pipe
@@ -349,7 +529,7 @@ priv fn read_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> O
     }
 }
 
-priv fn encode_load_config(id: u64, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str {
+priv fn encode_load_config(id: u64, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str, bundled_config: str, bundled_deps: Vec<str>) -> str {
     let out = std.bytes.Bytes.with_capacity(512)
     out.push_str("{\"id\":$id,\"cmd\":\"load_config\",\"packageDir\":")
     text.push_quoted(mut out, package_dir)
@@ -361,13 +541,19 @@ priv fn encode_load_config(id: u64, package_dir: str, config_file: str, root: st
     text.push_quoted(mut out, mode)
     out.push_str(",\"cliMode\":")
     text.push_quoted(mut out, cli_mode)
+    if !bundled_config.is_empty() {
+        out.push_str(",\"bundledConfig\":")
+        text.push_quoted(mut out, bundled_config)
+        out.push_str(",\"bundledDeps\":")
+        out.push_str(std.json.encode<Vec<str>>(bundled_deps))
+    }
     out.push_str("}\n")
     text.of(move out)
 }
 
 priv fn config_key(config_file: str, root: str, mode: str) -> str { "$config_file\0$root\0$mode" }
 
-priv fn send_raw(mut slot: WorkerSlot, node: str, script: str, cwd: str, payload: str) -> Option<str> needs { std.sys.Process } {
+priv fn send_raw(mut slot: WorkerSlot, node: str, script: str, cwd: str, payload: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     let child = if !Vec.is_empty_linear(slot.children) {
         Vec.pop_linear(mut slot.children) catch { NotFound { .. } => spawn_worker(node, script, cwd) ?? { return .None } }
     } else {
@@ -386,11 +572,11 @@ priv fn send_raw(mut slot: WorkerSlot, node: str, script: str, cwd: str, payload
     .None
 }
 
-priv fn run_load_config(mut slot: WorkerSlot, node: str, script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str needs { std.sys.Process } {
+priv fn run_load_config(mut slot: WorkerSlot, node: str, script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str, bundled_config: str, bundled_deps: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs } {
     for _ in 0..2 {
         let id = slot.next_id
         slot.next_id += 1
-        let req = encode_load_config(id, package_dir, config_file, root, mode, cli_mode)
+        let req = encode_load_config(id, package_dir, config_file, root, mode, cli_mode, bundled_config, bundled_deps)
         if send_raw(mut slot, node, script, root, req) is .Some(line) {
             slot.loaded_key = config_key(config_file, root, mode)
             return line
@@ -406,7 +592,7 @@ priv fn ensure_loaded(mut slot: WorkerSlot, node: str, c: conf.Config) -> bool n
     let script = c.plugin_worker_script
     if script.is_empty() || !conf.is_file(script) { return false }
     let cli_mode = c.cli_mode.clone() ?? ""
-    let line = run_load_config(mut slot, node, script, c.package, c.config_file, c.root, c.mode, cli_mode)
+    let line = run_load_config(mut slot, node, script, c.package, c.config_file, c.root, c.mode, cli_mode, c.plugin_bundled_config, c.plugin_bundled_deps)
     if line.is_empty() { return false }
     let parsed = (try std.json.Value.parse(line)).ok() ?? { return false }
     parsed.get_view("ok") is .Some(ok) && ok.as_bool() == .Some(true)

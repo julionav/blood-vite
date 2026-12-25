@@ -1,7 +1,7 @@
 {
  "alias/__tests__/alias.spec.ts": {
   "side": "fallback",
-  "reason": "`node:module` in vite.config.js:1",
+  "reason": "`resolve.alias` in vite.config.js",
   "counted": 10
  },
  "assets-sanitize/__tests__/assets-sanitize.spec.ts": {
@@ -13,37 +13,36 @@
  },
  "assets/__tests__/assets.spec.ts": {
   "side": "fallback",
-  "reason": "a statement that has to run in vite.config.js:7",
+  "reason": "`assetsInclude` in vite.config.js",
   "counted": 82
  },
  "assets/__tests__/encoded-base/assets-encoded-base.spec.ts": {
   "side": "fallback",
-  "reason": "`./vite.config.js` in vite.config-encoded-base.js:2",
+  "reason": "`assetsInclude` in vite.config-encoded-base.js",
   "counted": 31
  },
  "assets/__tests__/relative-base/assets-relative-base.spec.ts": {
   "side": "fallback",
-  "reason": "`./vite.config.js` in vite.config-relative-base.js:2",
+  "reason": "`assetsInclude` in vite.config-relative-base.js",
   "counted": 32
  },
  "assets/__tests__/runtime-base/assets-runtime-base.spec.ts": {
   "side": "fallback",
-  "reason": "`./vite.config.js` in vite.config-runtime-base.js:2",
+  "reason": "`assetsInclude` in vite.config-runtime-base.js",
   "counted": 31
  },
  "assets/__tests__/url-base/assets-url-base.spec.ts": {
   "side": "fallback",
-  "reason": "`./vite.config.js` in vite.config-url-base.js:2",
+  "reason": "`assetsInclude` in vite.config-url-base.js",
   "counted": 31
  },
  "backend-integration/__tests__/backend-integration.spec.ts": {
   "side": "fallback",
-  "reason": "`tinyglobby` in vite.config.js:3",
+  "reason": "the plugin `backend-integration` (`config`) in vite.config.js",
   "counted": 7
  },
  "base-conflict/__tests__/base-conflict.spec.ts": {
-  "side": "fallback",
-  "reason": "`vite` in vite.config.ts:1",
+  "side": "native",
   "counted": 1
  },
  "base/__tests__/base.spec.ts": {
@@ -59,13 +58,11 @@
   "counted": 10
  },
  "chunk-importmap/__tests__/partial/chunk-importmap-partial.spec.ts": {
-  "side": "fallback",
-  "reason": "`./vite.config.js` in vite.config-partial.js:2",
+  "side": "native",
   "counted": 3
  },
  "cli-module/__tests__/cli-module.spec.ts": {
-  "side": "fallback",
-  "reason": "a statement that has to run in vite.config.js:7",
+  "side": "native",
   "counted": 8
  },
  "cli/__tests__/cli.spec.ts": {
@@ -98,7 +95,7 @@
  },
  "css-lightningcss/__tests__/css-lightningcss.spec.ts": {
   "side": "fallback",
-  "reason": "`testLightningcssVisitorDuringMinify` in vite.config.js:17",
+  "reason": "`css` in vite.config.js",
   "counted": 9
  },
  "css-no-codesplit/__tests__/css-no-codesplit.spec.ts": {
@@ -107,22 +104,22 @@
  },
  "css-sourcemap/__tests__/css-sourcemap.spec.ts": {
   "side": "fallback",
-  "reason": "`magic-string` in vite.config.js:1",
+  "reason": "`dev` in vite.config.js",
   "counted": 10
  },
  "css-sourcemap/__tests__/lightningcss/lightningcss.spec.ts": {
   "side": "fallback",
-  "reason": "`vite` in vite.config-lightningcss.js:1",
+  "reason": "`dev` in vite.config-lightningcss.js",
   "counted": 9
  },
  "css/__tests__/css.spec.ts": {
   "side": "fallback",
-  "reason": "`node:url` in vite.config.js:2",
+  "reason": "`esbuild` in vite.config.js",
   "counted": 58
  },
  "css/__tests__/lightningcss/lightningcss.spec.ts": {
   "side": "fallback",
-  "reason": "`lightningcss` in vite.config-lightningcss.js:1",
+  "reason": "`esbuild` in vite.config-lightningcss.js",
   "counted": 55
  },
  "css/__tests__/postcss-plugins-different-dir/css-postcss-plugins-different-dir.spec.ts": {
@@ -134,18 +131,17 @@
   "counted": 1
  },
  "data-uri/__tests__/data-uri.spec.ts": {
-  "side": "fallback",
-  "reason": "a plugin in vite.config.js",
+  "side": "native",
   "counted": 3
  },
  "define/__tests__/define.spec.ts": {
   "side": "fallback",
-  "reason": "the function `testEnvQueryParamsPlugin` in vite.config.js:6",
+  "reason": "`environments` in vite.config.js",
   "counted": 6
  },
  "dynamic-import/__tests__/dynamic-import.spec.ts": {
   "side": "fallback",
-  "reason": "`node:fs` in vite.config.js:1",
+  "reason": "the plugin `copy` (`configureServer`) in vite.config.js",
   "counted": 35
  },
  "env-nested/__tests__/env-nested.spec.ts": {
@@ -153,13 +149,12 @@
   "counted": 3
  },
  "env/__tests__/env.spec.ts": {
-  "side": "fallback",
-  "reason": "a statement that has to run in vite.config.js:3",
+  "side": "native",
   "counted": 17
  },
  "environment-react-ssr/__tests__/environment-react-ssr.spec.ts": {
   "side": "fallback",
-  "reason": "`vite` in vite.config.ts:1",
+  "reason": "`environments` in vite.config.ts",
   "counted": 5
  },
  "extensions/__tests__/extensions.spec.ts": {
@@ -169,7 +164,7 @@
  },
  "external/__tests__/external.spec.ts": {
   "side": "fallback",
-  "reason": "`node:fs/promises` in vite.config.js:1",
+  "reason": "the plugin `serve-npm-code-directly` (`configureServer`) in vite.config.js",
   "counted": 1
  },
  "forward-console/__test__/forward-console.spec.ts": {
@@ -177,43 +172,40 @@
   "counted": 5
  },
  "fs-serve/__tests__/base/fs-serve-base.spec.ts": {
-  "side": "fallback",
-  "reason": "`./matrixTestResultPlugin.ts` in vite.config-base.js:3",
+  "side": "native",
   "counted": 80
  },
  "fs-serve/__tests__/deny/fs-serve-deny.spec.ts": {
-  "side": "fallback",
-  "reason": "`./safeModulePathPlugin.ts` in vite.config-deny.js:3",
+  "side": "native",
   "counted": 6
  },
  "fs-serve/__tests__/extended/fs-serve-extended.spec.ts": {
   "side": "fallback",
-  "reason": "`vite` in vite.config-extended.js:2",
+  "reason": "`server.fs.strict` in vite.config-extended.js",
   "counted": 82
  },
  "fs-serve/__tests__/fs-serve.spec.ts": {
-  "side": "fallback",
-  "reason": "`./matrixTestResultPlugin.ts` in vite.config.js:3",
+  "side": "native",
   "counted": 90
  },
  "glob-import/__tests__/glob-import.spec.ts": {
   "side": "fallback",
-  "reason": "`node:fs` in vite.config.ts:1",
+  "reason": "`resolve.alias` in vite.config.ts",
   "counted": 24
  },
  "hmr-full-bundle-mode/__tests__/build-hooks.spec.ts": {
   "side": "program",
-  "reason": "`waitBundleCompleteUntilAccess` in vite.config.ts:11",
+  "reason": "`experimental` in vite.config.ts",
   "counted": 1
  },
  "hmr-full-bundle-mode/__tests__/fallback-page.spec.ts": {
   "side": "program",
-  "reason": "`waitBundleCompleteUntilAccess` in vite.config.ts:11",
+  "reason": "`experimental` in vite.config.ts",
   "counted": 4
  },
  "hmr-full-bundle-mode/__tests__/hmr-full-bundle-mode.spec.ts": {
   "side": "fallback",
-  "reason": "`waitBundleCompleteUntilAccess` in vite.config.ts:11",
+  "reason": "`experimental` in vite.config.ts",
   "counted": 26
  },
  "hmr-root/__tests__/hmr-root.spec.ts": {
@@ -244,7 +236,7 @@
  },
  "js-sourcemap/__tests__/js-sourcemap.spec.ts": {
   "side": "fallback",
-  "reason": "`@babel/core` in vite.config.js:2",
+  "reason": "`optimizeDeps.rolldownOptions` in vite.config.js",
   "counted": 8
  },
  "json/__tests__/csr/json-csr.spec.ts": {
@@ -253,22 +245,22 @@
  },
  "legacy/__tests__/chunk-importmap/legacy-chunk-importmap.spec.ts": {
   "side": "fallback",
-  "reason": "`node:fs` in vite.config-chunk-importmap.js:1",
+  "reason": "`__test__` in vite.config-chunk-importmap.js",
   "counted": 1
  },
  "legacy/__tests__/legacy.spec.ts": {
   "side": "fallback",
-  "reason": "`node:fs` in vite.config.js:1",
+  "reason": "`__test__` in vite.config.js",
   "counted": 10
  },
  "legacy/__tests__/modern-target/legacy-modern-target.spec.ts": {
   "side": "fallback",
-  "reason": "`@vitejs/plugin-legacy` in vite.config-modern-target.js:2",
+  "reason": "the plugin `vite:legacy-config` (`config`) in vite.config-modern-target.js",
   "counted": 1
  },
  "legacy/__tests__/no-polyfills/legacy-no-polyfills.spec.ts": {
   "side": "fallback",
-  "reason": "`@vitejs/plugin-legacy` in vite.config-no-polyfills.js:2",
+  "reason": "the plugin `vite:legacy-config` (`config`) in vite.config-no-polyfills.js",
   "counted": 1
  },
  "lib/__tests__/lib.spec.ts": {
@@ -290,7 +282,7 @@
  },
  "object-hooks/__tests__/object-hooks.spec.ts": {
   "side": "fallback",
-  "reason": "`assert` in vite.config.ts:2",
+  "reason": "the plugin `plugin1` (`buildStart`) in vite.config.ts",
   "counted": 1
  },
  "optimize-deps-no-discovery/__tests__/optimize-deps-no-discovery.spec.ts": {
@@ -300,7 +292,7 @@
  },
  "optimize-deps/__tests__/optimize-deps.spec.ts": {
   "side": "fallback",
-  "reason": "`node:fs` in vite.config.js:1",
+  "reason": "the plugin `notjs` (`config`) in vite.config.js",
   "counted": 49
  },
  "optimize-missing-deps/__test__/optimize-missing-deps.spec.ts": {
@@ -340,12 +332,12 @@
  },
  "resolve/__tests__/mainfields-custom-first/resolve-mainfields-custom-first.spec.ts": {
   "side": "fallback",
-  "reason": "`./vite.config.js` in vite.config-mainfields-custom-first.js:1",
+  "reason": "`resolve.extensions` in vite.config-mainfields-custom-first.js",
   "counted": 1
  },
  "resolve/__tests__/resolve.spec.ts": {
   "side": "fallback",
-  "reason": "`vite` in vite.config.js:2",
+  "reason": "`resolve.extensions` in vite.config.js",
   "counted": 63
  },
  "ssr-alias/__tests__/ssr-alias.spec.ts": {
@@ -391,22 +383,22 @@
  },
  "tailwind-v3/__test__/tailwind-v3.spec.ts": {
   "side": "fallback",
-  "reason": "the function `delayIndexCssPlugin` in vite.config.ts:4",
+  "reason": "the plugin `delay-index-css` (`configureServer`) in vite.config.ts",
   "counted": 4
  },
  "tailwind/__test__/tailwind.spec.ts": {
   "side": "fallback",
-  "reason": "the function `delayIndexCssPlugin` in vite.config.ts:5",
+  "reason": "the plugin `delay-index-css` (`configureServer`) in vite.config.ts",
   "counted": 6
  },
  "transform-plugin/__tests__/base/transform-plugin.spec.ts": {
   "side": "fallback",
-  "reason": "`./vite.config.js` in vite.config-base.js:2",
+  "reason": "the plugin `lazy-hook-filter` (`options`) in vite.config-base.js",
   "counted": 1
  },
  "transform-plugin/__tests__/transform-plugin.spec.ts": {
   "side": "fallback",
-  "reason": "`vite` in vite.config.js:2",
+  "reason": "the plugin `lazy-hook-filter` (`options`) in vite.config.js",
   "counted": 3
  },
  "tsconfig-json-load-error/__tests__/tsconfig-json-load-error.spec.ts": {
@@ -423,22 +415,22 @@
  },
  "worker/__tests__/es/worker-es.spec.ts": {
   "side": "fallback",
-  "reason": "`./worker-plugin-test-plugin.js` in vite.config-es.js:2",
+  "reason": "`worker` in vite.config-es.js",
   "counted": 20
  },
  "worker/__tests__/iife/worker-iife.spec.ts": {
   "side": "fallback",
-  "reason": "`./worker-plugin-test-plugin.js` in vite.config-iife.js:2",
+  "reason": "`worker` in vite.config-iife.js",
   "counted": 17
  },
  "worker/__tests__/relative-base-iife/worker-relative-base-iife.spec.ts": {
   "side": "fallback",
-  "reason": "`./worker-plugin-test-plugin.js` in vite.config-relative-base-iife.js:2",
+  "reason": "`worker` in vite.config-relative-base-iife.js",
   "counted": 1
  },
  "worker/__tests__/relative-base/worker-relative-base.spec.ts": {
   "side": "fallback",
-  "reason": "`./worker-plugin-test-plugin.js` in vite.config-relative-base.js:2",
+  "reason": "`worker` in vite.config-relative-base.js",
   "counted": 13
  }
 }

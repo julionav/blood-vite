@@ -93,12 +93,23 @@ priv fn harmless(s: str) -> str {
 }
 
 /// A message of a page. What is not known is nothing, as in Vite.
-priv fn page_says(site: state.Site, _conn: u64, message: str) needs { state.State, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn page_says(site: state.Site, conn: u64, message: str) needs { state.State, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let .Ok(v) = try std.json.Value.parse(message) else { return }
     if text_at(v, "type") != "custom" { return }
     let .Some(said) = v.get_view("data") else { return }
-    if text_at(v, "event") == "vite:invalidate" { refused(site, text_at(said, "path"), text_at(said, "message"), text_at(said, "firstInvalidatedBy")); return }
-    if text_at(v, "event") != "vite:forward-console" { return }
+    let ev = text_at(v, "event")
+    if ev == "vite:invalidate" { refused(site, text_at(said, "path"), text_at(said, "message"), text_at(said, "firstInvalidatedBy")); return }
+    if ev == "vite:invoke" {
+        let inv_id = text_at(said, "id")
+        let inv_name = text_at(said, "name")
+        if inv_id.starts_with("send:") {
+            let resp_id = "response:${inv_id[5..]}"
+            let err_msg = if inv_name == "fetchModule" { "fetchModule is disabled" } else { "Unknown invoke method: $inv_name" }
+            state.State.say_to(conn, "{\"type\":\"custom\",\"event\":\"vite:invoke\",\"data\":{\"name\":${text.quote(inv_name)},\"id\":${text.quote(resp_id)},\"data\":{\"error\":{\"name\":\"Error\",\"message\":${text.quote(err_msg)}}}}}")
+        }
+        return
+    }
+    if ev != "vite:forward-console" { return }
     let .Some(data) = said.get_view("data") else { return }
     let kind = text_at(said, "type")
     let t = site.term

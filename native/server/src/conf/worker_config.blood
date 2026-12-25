@@ -2,7 +2,7 @@
 /// start in ~25 ms with zero Node processes before `ready in`.
 namespace conf
 
-priv const WORKER_CACHE_VERSION: u64 = 1
+priv const WORKER_CACHE_VERSION: u64 = 2
 
 @derive(std.Json)
 priv struct WorkerConfigCache {
@@ -16,13 +16,15 @@ priv struct WorkerConfigCache {
     dep_files: Vec<str>
     dep_fingerprint: str
     reply_json: str
+    bundled_config: str = ""
+    bundled_deps: Vec<str> = []
 }
 
 priv fn env_fingerprint() -> str needs { std.sys.Env } {
     let entries: Vec<str> = []
     for e in std.sys.Env.vars_bytes() {
         let k = e.key.to_str() catch { std.Malformed { .. } => continue }
-        if k == "BLOOD_VITE_ENGINE_LOG" || k == "SHLVL" || k == "_" || k == "PWD" || k == "OLDPWD" { continue }
+        if k.starts_with("BLOOD_VITE_") || k == "SHLVL" || k == "_" || k == "PWD" || k == "OLDPWD" { continue }
         let v = e.value.to_str() catch { std.Malformed { .. } => continue }
         entries.push("$k=$v")
     }
@@ -40,17 +42,24 @@ priv fn worker_cache_path(started: str, config_file: str, mode: str, node_env: s
     "$base/blood-plugin-config/$key.json"
 }
 
-priv fn read_worker_cache(path: str, config_file: str, mode: str, cli_mode: str, node_env: str, pkg_dir: str, env_hash: str) -> Option<str> needs { std.sys.Fs } {
+priv struct CachedWorkerHit {
+    reply_json: str
+    bundled_config: str
+    bundled_deps: Vec<str>
+}
+
+priv fn read_worker_cache(path: str, config_file: str, mode: str, cli_mode: str, node_env: str, pkg_dir: str, env_hash: str) -> Option<CachedWorkerHit> needs { std.sys.Fs } {
     let raw = (try std.sys.Fs.read_text(path)).ok() ?? { return .None }
     let cached = (try std.json.decode<WorkerConfigCache>(raw)).ok() ?? { return .None }
     if cached.version != WORKER_CACHE_VERSION { return .None }
     if cached.config_file != config_file || cached.mode != mode || cached.cli_mode != cli_mode || cached.node_env != node_env || cached.package_dir != pkg_dir { return .None }
     if cached.env_hash != env_hash { return .None }
     if fingerprint(cached.dep_files) != cached.dep_fingerprint { return .None }
-    .Some(cached.reply_json)
+    let bc = if !cached.bundled_config.is_empty() && is_file(cached.bundled_config) { cached.bundled_config } else { "" }
+    .Some(CachedWorkerHit { reply_json: cached.reply_json, bundled_config: bc, bundled_deps: cached.bundled_deps })
 }
 
-priv fn write_worker_cache(path: str, config_file: str, mode: str, cli_mode: str, node_env: str, pkg_dir: str, env_hash: str, dep_files: Vec<str>, reply_json: str) needs { std.sys.Fs } {
+priv fn write_worker_cache(path: str, config_file: str, mode: str, cli_mode: str, node_env: str, pkg_dir: str, env_hash: str, dep_files: Vec<str>, reply_json: str, bundled_config: str, bundled_deps: Vec<str>) needs { std.sys.Fs } {
     let dir: str = url.dir(path).to_owned()
     if (try std.sys.Fs.make_dir_all(dir)).is_err() { return }
     let entry = WorkerConfigCache {
@@ -64,8 +73,45 @@ priv fn write_worker_cache(path: str, config_file: str, mode: str, cli_mode: str
         dep_files: dep_files.clone()
         dep_fingerprint: fingerprint(dep_files)
         reply_json: reply_json.clone()
+        bundled_config: bundled_config.clone()
+        bundled_deps: bundled_deps.clone()
     }
     let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode<WorkerConfigCache>(entry)))
+}
+
+/// Bundles an ESM `vite.config.{ts,mts,js,mjs}` in-process with Rust Rolldown (~8 ms) so
+/// `plugin-worker.mjs` can import it directly without loading the 40,154-line Vite bundle (~320 ms).
+priv fn bundle_config_fast(real_cfg: str, cache_file: str) -> Option<(str, Vec<str>)> needs { plugins.Worker, tools.Native, std.sys.Fs } {
+    if !(real_cfg.ends_with(".ts") || real_cfg.ends_with(".mts") || real_cfg.ends_with(".js") || real_cfg.ends_with(".mjs")) {
+        return .None
+    }
+    let .Some(hook) = plugins.Worker.conf_hook() else { return .None }
+    let cfg_dir: str = url.dir(real_cfg).to_owned()
+    let key = text.hash(real_cfg, 16)
+    let out_dir = if is_dir("$cfg_dir/node_modules") {
+        "$cfg_dir/node_modules/.vite/blood-plugin-config"
+    } else {
+        url.dir(cache_file).to_owned()
+    }
+    if (try std.sys.Fs.make_dir_all(out_dir)).is_err() { return .None }
+    let fname = "$key.bundle.mjs"
+    let options = "{\"cwd\":${text.quote(cfg_dir)},\"input\":[{\"name\":\"config\",\"import\":${text.quote(real_cfg)}}],\"platform\":\"node\",\"dir\":${text.quote(out_dir)},\"format\":\"esm\",\"entryFilenames\":${text.quote(fname)},\"logLevel\":\"silent\",\"resolve\":{\"extensions\":[\".mts\",\".ts\",\".mjs\",\".js\",\".json\"],\"symlinks\":true}}"
+    let made = (try tools.bundle(options, true, .Some(hook), 0)).ok() ?? { return .None }
+    if made.problems.contains("MISSING_EXPORT") { return .None }
+    let files: Vec<tools.BundleFile> = (try std.json.decode<Vec<tools.BundleFile>>(made.files)).ok() ?? { return .None }
+    let dep_files: Vec<str> = [real_cfg.clone()]
+    for f in files {
+        if f.moduleIds is .Some(mids) {
+            for m in mids {
+                if m.starts_with("/") && !m.contains("/node_modules/") && !dep_files.contains(m) {
+                    dep_files.push(m.clone())
+                }
+            }
+        }
+    }
+    let out_path = "$out_dir/$fname"
+    if !is_file(out_path) { return .None }
+    .Some((out_path, dep_files))
 }
 
 /// Evaluates `vite.config.*` in `plugin-worker.mjs` (or restores from sound disk cache), validates
@@ -88,11 +134,19 @@ pub fn load_via_worker(
     let cache_file = worker_cache_path(started, real_cfg, mode_in, node_env)
 
     let from_cache = false
+    let bundled_cfg: str = ""
+    let bundled_deps: Vec<str> = []
     let line = if read_worker_cache(cache_file, real_cfg, mode_in, cli_mode, node_env, pkg_dir, env_h) is .Some(hit) {
         from_cache = true
-        hit
+        bundled_cfg = hit.bundled_config
+        bundled_deps = hit.bundled_deps
+        hit.reply_json
     } else {
-        plugins.Worker.load_config(script, pkg_dir, real_cfg, started, mode_in, cli_mode)
+        if bundle_config_fast(real_cfg, cache_file) is .Some((bc, bd)) {
+            bundled_cfg = bc
+            bundled_deps = bd
+        }
+        plugins.Worker.load_config(script, pkg_dir, real_cfg, started, mode_in, cli_mode, bundled_cfg, bundled_deps)
     }
     if line.is_empty() {
         plugins.Worker.shutdown()
@@ -130,6 +184,8 @@ pub fn load_via_worker(
         react: "", tailwind: "", force: cli.force, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: VERSION
         plugin_worker_script: script.clone()
         plugin_env_hash: env_h.clone()
+        plugin_bundled_config: bundled_cfg.clone()
+        plugin_bundled_deps: bundled_deps.clone()
     }
 
     let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
@@ -284,8 +340,14 @@ pub fn load_via_worker(
     if !from_cache {
         let dep_files = c.sources.clone()
         if package_dir(c.root) is .Some(pd) { push_unique(mut dep_files, "$pd/package.json") }
-        if !c.workspace.is_empty() && c.workspace != c.root { push_unique(mut dep_files, "${c.workspace}/package.json") }
-        write_worker_cache(cache_file, real_cfg, mode_in, cli_mode, node_env, pkg_dir, env_h, dep_files, line)
+        if !c.workspace.is_empty() {
+            if c.workspace != c.root { push_unique(mut dep_files, "${c.workspace}/package.json") }
+            for lf in ["bun.lock", "bun.lockb", "pnpm-lock.yaml", "package-lock.json", "yarn.lock"] {
+                let p = "${c.workspace}/$lf"
+                if is_file(p) { push_unique(mut dep_files, p) }
+            }
+        }
+        write_worker_cache(cache_file, real_cfg, mode_in, cli_mode, node_env, pkg_dir, env_h, dep_files, line, bundled_cfg, bundled_deps)
     }
 
     // If no custom dev hooks are active (e.g. only `apply: 'build'` plugins), shut down the worker

@@ -344,24 +344,57 @@ async function verifyNativeReact(reactPlugins, mode) {
   return true;
 }
 
+function snapshotEnv() {
+  const copy = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k === "BLOOD_VITE_LOOKED") continue;
+    copy[k] = v;
+  }
+  return JSON.stringify(copy);
+}
+
 async function handleLoadConfig(req) {
-  const { configFile, root, mode = "development", packageDir } = req;
+  const { configFile, root, mode = "development", packageDir, bundledConfig, bundledDeps } = req;
   const baseName = path.basename(configFile);
-  const vite = await loadVite(packageDir);
 
   if (!process.env.NODE_ENV) process.env.NODE_ENV = "development";
-  const envBefore = JSON.stringify(process.env);
-  let loaded;
-  try {
-    loaded = await vite.loadConfigFromFile({ command: "serve", mode }, configFile, root, "silent");
-  } catch (err) {
-    return {
-      ok: false,
-      broken: String(err?.stack ?? err?.message ?? err),
-      why: "",
-    };
+  let loaded = null;
+  let fastRaw = null;
+  let envBefore = snapshotEnv();
+  if (bundledConfig && fs.existsSync(bundledConfig)) {
+    try {
+      const mod = await import(`${pathToFileURL(bundledConfig).href}?t=${Date.now()}`);
+      fastRaw = mod.default;
+      const resolved = typeof fastRaw === "function" ? await fastRaw({ command: "serve", mode }) : await fastRaw;
+      if (resolved && typeof resolved === "object" && !Array.isArray(resolved)) {
+        const p = Object.getPrototypeOf(resolved);
+        if (p === Object.prototype || p === null) {
+          loaded = {
+            path: configFile,
+            config: resolved,
+            dependencies: Array.isArray(bundledDeps) && bundledDeps.length > 0 ? bundledDeps : [configFile],
+          };
+        }
+      }
+    } catch {
+      loaded = null;
+      fastRaw = null;
+    }
   }
-  if (JSON.stringify(process.env) !== envBefore) {
+  if (!loaded) {
+    const vite = await loadVite(packageDir);
+    envBefore = snapshotEnv();
+    try {
+      loaded = await vite.loadConfigFromFile({ command: "serve", mode }, configFile, root, "silent");
+    } catch (err) {
+      return {
+        ok: false,
+        broken: String(err?.stack ?? err?.message ?? err),
+        why: "",
+      };
+    }
+  }
+  if (snapshotEnv() !== envBefore) {
     return { ok: false, why: "" };
   }
   if (!loaded || !loaded.config || typeof loaded.config !== "object" || Array.isArray(loaded.config)) {
@@ -378,8 +411,14 @@ async function handleLoadConfig(req) {
   if (req.cliMode === "" && typeof rawConfig.mode === "string" && rawConfig.mode && rawConfig.mode !== mode) {
     effectiveMode = rawConfig.mode;
     try {
-      const reloaded = await vite.loadConfigFromFile({ command: "serve", mode: "development" }, configFile, root, "silent");
-      if (reloaded?.config && typeof reloaded.config === "object") rawConfig = reloaded.config;
+      if (typeof fastRaw === "function") {
+        const reloaded = await fastRaw({ command: "serve", mode: "development" });
+        if (reloaded && typeof reloaded === "object") rawConfig = reloaded;
+      } else if (!fastRaw) {
+        const vite = await loadVite(packageDir);
+        const reloaded = await vite.loadConfigFromFile({ command: "serve", mode: "development" }, configFile, root, "silent");
+        if (reloaded?.config && typeof reloaded.config === "object") rawConfig = reloaded.config;
+      }
     } catch {}
   }
 
@@ -636,11 +675,17 @@ async function handleLoadConfig(req) {
           if (typeof one.find !== "string" || !one.find || typeof one.replacement !== "string") {
             return { ok: false, why: `\`resolve.alias\` in ${baseName}` };
           }
+          if (one.find.startsWith("#") || /[()[\]{}]/.test(one.find) || /[()[\]{}]/.test(one.replacement)) {
+            return { ok: false, why: `\`resolve.alias\` in ${baseName}` };
+          }
           aliases.push([one.find, one.replacement]);
         }
       } else if (r.alias && typeof r.alias === "object") {
         for (const [find, to] of Object.entries(r.alias)) {
           if (!find || typeof to !== "string") return { ok: false, why: `\`resolve.alias\` in ${baseName}` };
+          if (find.startsWith("#") || /[()[\]{}]/.test(find) || /[()[\]{}]/.test(to)) {
+            return { ok: false, why: `\`resolve.alias\` in ${baseName}` };
+          }
           aliases.push([find, to]);
         }
       } else {

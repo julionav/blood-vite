@@ -77,19 +77,21 @@ priv fn module(site: state.Site, asked: str, from: Option<From>, waited: bool) -
 }
 
 /// A module that the page will ask for: `warmupRequest`
-priv fn warm(site: state.Site, asked: str, waited: bool) needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+priv fn warm(site: state.Site, asked: str, waited: bool, quiet: bool = false) needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let t = site.term
     try { let _ = module(site, asked, .None, waited)? } catch {
         // The page asks for it, or it is not needed.
         state.Unsupported { .. } => return
         // Only what a page asks for is checked.
-        Denied { path } => t.error("$path may not be loaded")
+        Denied { path } => if !quiet { t.error("$path may not be loaded") }
         // The page is about to load again.
         Missing { status: 504, .. } => return
-        Missing { message, .. } => t.error("${t.stamp(.Error)} ${t.dim("(client)")} Pre-transform error: $message")
+        Missing { message, .. } => if !quiet { t.error("${t.stamp(.Error)} ${t.dim("(client)")} Pre-transform error: $message") }
         state.Broken { message, id, frame, plugin, code, loc } => {
-            let e = state.Broken { message, id, frame, plugin, code, loc }
-            t.error("${t.stamp(.Error)} ${t.dim("(client)")} ${error_text(t, "Pre-transform error: ${e.message}", e)}")
+            if !quiet {
+                let e = state.Broken { message, id, frame, plugin, code, loc }
+                t.error("${t.stamp(.Error)} ${t.dim("(client)")} ${error_text(t, "Pre-transform error: ${e.message}", e)}")
+            }
         }
     }
 }
@@ -130,8 +132,9 @@ pub fn work(site: state.Site) needs { plugins.Worker, tailwind.Worker, solid.Wor
                 }
             }
             .Message { conn, message } => page_says(site, conn, message)
-            .Warm(asked) => warm(site, asked, false)
-            .Waited(asked) => warm(site, asked, true)
+            .Warm(asked) => warm(site, asked, false, false)
+            .QuietWarm(asked) => warm(site, asked, false, true)
+            .Waited(asked) => warm(site, asked, true, false)
         }
     }
 }
@@ -343,7 +346,17 @@ priv fn transformed(site: state.Site, conn: u64, r: http.Request, target: str, v
         let original = "${bare[0..bare.len() - 4]}${u[bare.len()..]}"
         let .Some(b) = state.State.built(original) else { return .Next }
         return match b.map {
-            .Json(m) => Step.Answered(send(site, r, vary, m, "application/json", text.etag(std.bytes.of_str(m)), "no-cache"))
+            .Json(m) => {
+                let mod_file = url.clean(state.State.id_of(original) ?? original).to_owned()
+                let sent = if mod_file.starts_with("/") {
+                    maps.relative(m, url.dir(mod_file).to_owned()) catch { std.json.Bad { .. } => m }
+                } else { m }
+                Step.Answered(send(site, r, vary, sent, "application/json", text.etag(std.bytes.of_str(sent)), "no-cache"))
+            }
+            .InComment => {
+                let .Some(m) = maps.from_comment(b.map_comment) else { return .Next }
+                Step.Answered(send(site, r, vary, m, "application/json", text.etag(std.bytes.of_str(m)), "no-cache"))
+            }
             .Empty => Step.Answered(send(site, r, vary, "{\"mappings\":\"\"}", "application/json", text.etag(std.bytes.of_str("{\"mappings\":\"\"}")), "no-cache"))
             .Missing => Step.Next
         }

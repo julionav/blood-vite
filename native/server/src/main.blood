@@ -2,7 +2,7 @@
 namespace server
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native, Exec, conf.Processes, deps.Hooks, build.Hooks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native, Exec, conf.Processes, plugins.Hooks, deps.Hooks, build.Hooks } {
         let begun = std.sys.Clock.now()
         std.sys.Process.ignore_sigpipe()
         let args = std.os.args()
@@ -43,7 +43,8 @@ pub fn main() -> u8 {
             }
             .Dev(cli) => {
                 let plugin_node = plugins.resolve_node()
-                provide { plugins.Live(plugin_node) } {
+                let plugin_conf_hook = plugins.Hooks.conf_hook()
+                provide { plugins.Live(plugin_node, plugin_conf_hook) } {
                     let config = conf.load(cli, cwd) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
                     if !config.tanstack_start.is_empty() { let _ = tanstack.sync_route_tree(config.root) }
                     if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("print") {
@@ -218,18 +219,26 @@ priv fn run(site: state.Site, move begin: deps.Begin, move poller: std.sys.Polle
     let cold = deps.open(site, move begin)
     let c = site.config
     let needs_plugin_worker = c.has_plugin_resolve_id || c.has_plugin_load || c.has_plugin_transform_pre || c.has_plugin_transform_normal || c.has_plugin_transform_post || c.has_plugin_html_pre || c.has_plugin_html_post
+    if needs_plugin_worker { plugins.Worker.load_cache(c) }
+    let hydrated = if cold.is_none() { serve.load_module_cache(site) } else { 0 }
+    if cold.is_none() && c.tanstack_start.is_empty() && c.solid.is_empty() && c.vue.is_empty() && c.svelte.is_empty() {
+        state.State.quiet_warm_many(html.boot_entry_urls(site))
+    }
     let ended = scope {
         let pool = fork { std.tasks.parallel_for(n) { _ => serve.work(site) } }
         let loop_ends = fork { talk(queue, listeners, signals) }
         let bundler = fork { deps.keep(site, cold) }
         let plugin_warm = fork { if needs_plugin_worker { plugins.Worker.warmup(c) } }
+        let cache_saver = fork { serve.save_module_cache_when_idle(site, hydrated) }
         // The watcher of the system belongs to one thread, and so does the environment.
         serve.follow(site)
+        std.tasks.Task.join_ok(move cache_saver)
         std.tasks.Task.join_ok(move plugin_warm)
         std.tasks.Task.join_ok(move pool)
         std.tasks.Task.join_ok(move bundler)
         std.tasks.Task.join_ok(move loop_ends)
     }
+    if hydrated == 0 && state.State.stir().count > 0 { serve.save_module_cache(site) }
     let _ = std.sync.Mutex.into_inner(move queue)
     ended?
 }
