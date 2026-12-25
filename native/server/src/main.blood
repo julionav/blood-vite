@@ -42,24 +42,27 @@ pub fn main() -> u8 {
                 }
             }
             .Dev(cli) => {
-                let config = conf.load(cli, cwd) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
-                if !config.tanstack_start.is_empty() { let _ = tanstack.sync_route_tree(config.root) }
-                if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("print") {
-                    let site = site_of(cli, config, cwd, term.Term.new(.Silent, false), 0, "") catch { tools.Failed { .. } => return hand_over(args, config.root, "these options", .None) }
-                    let seen = deps.survey(site, std.u64.MAX / 2)
-                    if !seen.strange.is_empty() { return hand_over(args, config.root, seen.strange, .None) }
-                    let _ = try std.sys.Stdio.write_out("{\"engine\":\"native\",\"config\":${config.to_json()}}\n")
-                    return 0
-                }
-                let end = serve_project(cli, config, cwd, begun)
-                match end {
-                    .Exit(code) => code
-                    // Whoever started this is to see that it was the signal. The one of `std` is closed by now.
-                    .Interrupted => {
-                        let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2)
-                        130
+                let plugin_node = plugins.resolve_node()
+                provide { plugins.Live(plugin_node) } {
+                    let config = conf.load(cli, cwd) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
+                    if !config.tanstack_start.is_empty() { let _ = tanstack.sync_route_tree(config.root) }
+                    if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("print") {
+                        let site = site_of(cli, config, cwd, term.Term.new(.Silent, false), 0, "") catch { tools.Failed { .. } => return hand_over(args, config.root, "these options", .None) }
+                        let seen = deps.survey(site, std.u64.MAX / 2)
+                        if !seen.strange.is_empty() { return hand_over(args, config.root, seen.strange, .None) }
+                        let _ = try std.sys.Stdio.write_out("{\"engine\":\"native\",\"config\":${config.to_json()}}\n")
+                        return 0
                     }
-                    .Node { why, port } => hand_over(args, config.root, why, .Some(port))
+                    let end = serve_project(cli, config, cwd, begun)
+                    match end {
+                        .Exit(code) => code
+                        // Whoever started this is to see that it was the signal. The one of `std` is closed by now.
+                        .Interrupted => {
+                            let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2)
+                            130
+                        }
+                        .Node { why, port } => hand_over(args, config.root, why, .Some(port))
+                    }
                 }
             }
         }
@@ -97,7 +100,7 @@ priv fn list_public(dir: str, under: str, depth: u64, mut out: Set<str>) needs {
     }
 }
 
-priv fn serve_project(cli: conf.Cli, c: conf.Config, cwd: str, begun: u64) -> Ended needs { conf.Processes, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
+priv fn serve_project(cli: conf.Cli, c: conf.Config, cwd: str, begun: u64) -> Ended needs { plugins.Worker, conf.Processes, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
     let t = term.Term.new(c.log_level, c.clear_screen)
     let lock: Option<conf.Lock> = .None
     if c.lock { lock = .Some(conf.take_lock(c) catch { conf.Busy { message } => return not_started(t, message) }) }
@@ -119,7 +122,7 @@ priv fn site_of(cli: conf.Cli, c: conf.Config, cwd: str, t: term.Term, port: u16
     }
 }
 
-priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_term: term.Term, mut lock: Option<conf.Lock>, signals: std.sync.Mutex<std.sys.SignalWatcher>) -> Ended needs { deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
+priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_term: term.Term, mut lock: Option<conf.Lock>, signals: std.sync.Mutex<std.sys.SignalWatcher>) -> Ended needs { plugins.Worker, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
     let c = first.clone()
     let t = first_term
     let l = listen(c, t) catch { NoPort { message } => return not_started(t, message) }
@@ -209,16 +212,20 @@ priv fn talk(queue: std.sync.Mutex<std.sys.Poller>, listeners: [i32], signals: s
 }
 
 /// The threads that work, the one that talks and this one, which watches the files, until it is over.
-priv fn run(site: state.Site, move begin: deps.Begin, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, tanstack.SsrWorker, state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+priv fn run(site: state.Site, move begin: deps.Begin, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, tanstack.SsrWorker, state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let n = std.num.clamp(std.tasks.Tasks.width(), 2, 8)
     let queue = std.sync.Mutex.new(move poller)
     let cold = deps.open(site, move begin)
+    let c = site.config
+    let needs_plugin_worker = c.has_plugin_resolve_id || c.has_plugin_load || c.has_plugin_transform_pre || c.has_plugin_transform_normal || c.has_plugin_transform_post || c.has_plugin_html_pre || c.has_plugin_html_post
     let ended = scope {
         let pool = fork { std.tasks.parallel_for(n) { _ => serve.work(site) } }
         let loop_ends = fork { talk(queue, listeners, signals) }
         let bundler = fork { deps.keep(site, cold) }
+        let plugin_warm = fork { if needs_plugin_worker { plugins.Worker.warmup(c) } }
         // The watcher of the system belongs to one thread, and so does the environment.
         serve.follow(site)
+        std.tasks.Task.join_ok(move plugin_warm)
         std.tasks.Task.join_ok(move pool)
         std.tasks.Task.join_ok(move bundler)
         std.tasks.Task.join_ok(move loop_ends)

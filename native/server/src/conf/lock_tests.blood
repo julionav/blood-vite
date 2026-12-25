@@ -1,7 +1,7 @@
 namespace conf
 
 test "the lock of a server that runs is respected, any other one is swept" {
-    provide { std.sys.Host, tools.Native, Processes } {
+    provide { std.sys.Host, tools.Native, Processes, plugins.Off } {
         let dir = std.r#test.TempDir.with_prefix("blood-vite")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = std.sys.Fs.resolve(dir.path())?

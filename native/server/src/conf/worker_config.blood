@@ -1,0 +1,365 @@
+/// Tier-2 config evaluation via `plugin-worker.mjs` with a sound on-disk cache so warm boots
+/// start in ~25 ms with zero Node processes before `ready in`.
+namespace conf
+
+priv const WORKER_CACHE_VERSION: u64 = 1
+
+@derive(std.Json)
+priv struct WorkerConfigCache {
+    version: u64
+    config_file: str
+    mode: str
+    cli_mode: str
+    node_env: str
+    package_dir: str
+    env_hash: str
+    dep_files: Vec<str>
+    dep_fingerprint: str
+    reply_json: str
+}
+
+priv fn env_fingerprint() -> str needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let k = e.key.to_str() catch { std.Malformed { .. } => continue }
+        if k == "BLOOD_VITE_ENGINE_LOG" || k == "SHLVL" || k == "_" || k == "PWD" || k == "OLDPWD" { continue }
+        let v = e.value.to_str() catch { std.Malformed { .. } => continue }
+        entries.push("$k=$v")
+    }
+    entries.sort()
+    text.hash(std.text.join(entries, "\0"), 16)
+}
+
+priv fn worker_cache_path(started: str, config_file: str, mode: str, node_env: str) -> str needs { std.sys.Fs } {
+    let ws = workspace_root(started)
+    let base = if package_dir(started) is .Some(dir) && is_dir("$dir/node_modules") { "$dir/node_modules/.vite" }
+        else if is_dir("$ws/node_modules") { "$ws/node_modules/.vite" }
+        else if is_dir("$started/node_modules") { "$started/node_modules/.vite" }
+        else { "$started/.vite" }
+    let key = text.hash("$config_file\0$mode\0$node_env", 16)
+    "$base/blood-plugin-config/$key.json"
+}
+
+priv fn read_worker_cache(path: str, config_file: str, mode: str, cli_mode: str, node_env: str, pkg_dir: str, env_hash: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = (try std.sys.Fs.read_text(path)).ok() ?? { return .None }
+    let cached = (try std.json.decode<WorkerConfigCache>(raw)).ok() ?? { return .None }
+    if cached.version != WORKER_CACHE_VERSION { return .None }
+    if cached.config_file != config_file || cached.mode != mode || cached.cli_mode != cli_mode || cached.node_env != node_env || cached.package_dir != pkg_dir { return .None }
+    if cached.env_hash != env_hash { return .None }
+    if fingerprint(cached.dep_files) != cached.dep_fingerprint { return .None }
+    .Some(cached.reply_json)
+}
+
+priv fn write_worker_cache(path: str, config_file: str, mode: str, cli_mode: str, node_env: str, pkg_dir: str, env_hash: str, dep_files: Vec<str>, reply_json: str) needs { std.sys.Fs } {
+    let dir: str = url.dir(path).to_owned()
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return }
+    let entry = WorkerConfigCache {
+        version: WORKER_CACHE_VERSION
+        config_file: config_file.clone()
+        mode: mode.clone()
+        cli_mode: cli_mode.clone()
+        node_env: node_env.clone()
+        package_dir: pkg_dir.clone()
+        env_hash: env_hash.clone()
+        dep_files: dep_files.clone()
+        dep_fingerprint: fingerprint(dep_files)
+        reply_json: reply_json.clone()
+    }
+    let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode<WorkerConfigCache>(entry)))
+}
+
+/// Evaluates `vite.config.*` in `plugin-worker.mjs` (or restores from sound disk cache), validates
+/// every field and plugin hook, and returns a `Config` ready to run natively in Blood.
+pub fn load_via_worker(
+    cli: Cli,
+    cwd: str,
+    started: str,
+    config_path: str,
+    mode_in: str,
+    node_env: str,
+    static_why: str,
+) -> Config needs { plugins.Worker, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Decline } {
+    let pkg_dir = find_package(started) catch { _ => fail Decline { why: static_why.clone() } }
+    let script = plugins.resolve_script(pkg_dir)
+    if script.is_empty() { fail Decline { why: static_why.clone() } }
+    let real_cfg = std.sys.Fs.resolve(config_path) catch { _ => fail Decline { why: static_why.clone() } }
+    let cli_mode = cli.mode.clone() ?? ""
+    let env_h = env_fingerprint()
+    let cache_file = worker_cache_path(started, real_cfg, mode_in, node_env)
+
+    let from_cache = false
+    let line = if read_worker_cache(cache_file, real_cfg, mode_in, cli_mode, node_env, pkg_dir, env_h) is .Some(hit) {
+        from_cache = true
+        hit
+    } else {
+        plugins.Worker.load_config(script, pkg_dir, real_cfg, started, mode_in, cli_mode)
+    }
+    if line.is_empty() {
+        plugins.Worker.shutdown()
+        fail Decline { why: static_why.clone() }
+    }
+    let parsed = (try std.json.Value.parse(line)).ok() ?? {
+        plugins.Worker.shutdown()
+        fail Decline { why: static_why.clone() }
+    }
+    let ok = if parsed.get_view("ok") is .Some(x) { x.as_bool() ?? false } else { false }
+    if !ok {
+        plugins.Worker.shutdown()
+        let why = if parsed.get_view("why") is .Some(w) && w.as_str() is .Some(s) && !s.is_empty() { s } else { static_why.clone() }
+        let broken = if parsed.get_view("broken") is .Some(b) && b.as_str() is .Some(s) { s } else { "" }
+        fail Decline { why, broken }
+    }
+
+    let base_name: str = url.base_name(real_cfg).to_owned()
+    let cfg_obj = parsed.get_view("config") ?? {
+        plugins.Worker.shutdown()
+        fail Decline { why: static_why.clone() }
+    }
+
+    let mode = mode_in.clone()
+    if cli.mode.is_none() && cfg_obj.get_view("mode") is .Some(mv) && mv.as_str() is .Some(ms) && !ms.is_empty() {
+        mode = ms
+    }
+
+    let c = Config {
+        root: "", base: "/", raw_base: "/", mode: mode.clone(), node_env: node_env.clone(), config_file: config_path.clone(), public_dir: "", cache_dir: "", workspace: ""
+        env: Vars {}, env_prefixes: [], define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true, cors_any: cli.cors == .Some(true)
+        all_hosts: false, allowed_hosts: [], headers: Vars {}, proxy: [], overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
+        package: pkg_dir.clone(), token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
+        lock: !cli.bypass_lock, cli_mode: cli.mode.clone(), sources: [], seen: "", out_dir: "dist"
+        react: "", tailwind: "", force: cli.force, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: VERSION
+        plugin_worker_script: script.clone()
+    }
+
+    let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
+    let base: str = "/"
+    let public: Option<str> = .Some("public")
+    let env_dir: str = "."
+    let prefixes: Vec<str> = ["VITE_"]
+    let cache: str = ""
+    let input_name: str = "build.rolldownOptions.input"
+
+    if cli.root.is_empty() && cfg_obj.get_view("root") is .Some(rv) && rv.as_str() is .Some(rs) {
+        root = resolve_path(cwd, rs)
+    }
+    if cfg_obj.get_view("base") is .Some(bv) && bv.as_str() is .Some(bs) { base = bs }
+    if cfg_obj.get_view("publicDir") is .Some(pv) {
+        if pv.as_bool() == .Some(false) { public = .None }
+        else if pv.as_str() is .Some(ps) { public = if ps.is_empty() { .None } else { .Some(ps) } }
+    }
+    if cfg_obj.get_view("cacheDir") is .Some(cv) && cv.as_str() is .Some(cs) { cache = cs }
+    if cfg_obj.get_view("envDir") is .Some(ev) && ev.as_str() is .Some(es) { env_dir = es }
+    if cfg_obj.get_view("envPrefix") is .Some(ep) {
+        prefixes = []
+        for i in 0..ep.len() {
+            if ep.at_view(i) is .Some(item) && item.as_str() is .Some(s) { prefixes.push(s) }
+        }
+    }
+    if cli.clear_screen.is_none() && cfg_obj.get_view("clearScreen") is .Some(cs) && cs.as_bool() is .Some(b) { c.clear_screen = b }
+    if cli.log_level.is_none() && cfg_obj.get_view("logLevel") is .Some(lv) && lv.as_str() is .Some(ls) {
+        c.log_level = match ls {
+            "info" => term.Level.Info
+            "warn" => term.Level.Warn
+            "error" => term.Level.Error
+            "silent" => term.Level.Silent
+            _ => { plugins.Worker.shutdown(); fail Decline { why: "`logLevel` in $base_name" } }
+        }
+    }
+    if cfg_obj.get_view("define") is .Some(std.json.Value.Object { keys: dk, values: dv }) {
+        for i in 0..dk.len() {
+            if dv[i].as_str() is .Some(vs) { c.define.set(dk[i], vs) }
+        }
+    }
+    if cfg_obj.get_view("alias") is .Some(al) {
+        for i in 0..al.len() {
+            if al.at_view(i) is .Some(pair) && pair.at_view(0) is .Some(fv) && pair.at_view(1) is .Some(tv) {
+                if fv.as_str() is .Some(find) && tv.as_str() is .Some(to) {
+                    if find.ends_with("/") && to.ends_with("/") {
+                        c.aliases.push(Alias { find: find[0..find.len() - 1].clone(), to: to[0..to.len() - 1].clone() })
+                    } else {
+                        c.aliases.push(Alias { find, to })
+                    }
+                }
+            }
+        }
+    }
+    if cfg_obj.get_view("dedupe") is .Some(dd) {
+        for i in 0..dd.len() {
+            if dd.at_view(i) is .Some(item) && item.as_str() is .Some(s) { push_unique(mut c.dedupe, s) }
+        }
+    }
+    if cfg_obj.get_view("tsconfigPaths") is .Some(tp) && tp.as_bool() is .Some(b) { c.tsconfig_paths = b }
+    if cfg_obj.get_view("optimizeInclude") is .Some(oi) {
+        for i in 0..oi.len() {
+            if oi.at_view(i) is .Some(item) && item.as_str() is .Some(s) { c.optimize_include.push(s) }
+        }
+    }
+    if cfg_obj.get_view("optimizeExclude") is .Some(oe) {
+        for i in 0..oe.len() {
+            if oe.at_view(i) is .Some(item) && item.as_str() is .Some(s) { c.optimize_exclude.push(s) }
+        }
+    }
+    if cfg_obj.get_view("hasTopInput") is .Some(ht) && ht.as_bool() == .Some(true) { input_name = "input" }
+    if cfg_obj.get_view("input") is .Some(inp) {
+        for i in 0..inp.len() {
+            if inp.at_view(i) is .Some(item) && item.as_str() is .Some(s) { c.input.push(s) }
+        }
+    }
+    if cfg_obj.get_view("assetsInlineLimit") is .Some(il) && il.as_u64() is .Some(n) { c.inline_limit = n }
+    if cfg_obj.get_view("outDir") is .Some(od) && od.as_str() is .Some(s) { c.out_dir = s }
+
+    if cfg_obj.get_view("server") is .Some(srv) {
+        apply_worker_server(srv, cli, base_name, mut c) catch { Decline { why, quiet, broken, try_worker } => {
+            plugins.Worker.shutdown()
+            fail Decline { why, quiet, broken, try_worker }
+        } }
+    }
+
+    // Resolve detected native plugins on disk (same verification as Tier 1!).
+    if parsed.get_view("nativePlugins") is .Some(np) {
+        if np.get_view("react") is .Some(x) && x.as_bool() == .Some(true) {
+            c.react = react_dir(real_cfg) ?? { plugins.Worker.shutdown(); fail Decline { why: "the plugin `@vitejs/plugin-react` in a version that is not known in $base_name" } }
+        }
+        if np.get_view("tailwind") is .Some(x) && x.as_bool() == .Some(true) {
+            c.tailwind = tailwind_dir(real_cfg) ?? { plugins.Worker.shutdown(); fail Decline { why: "the plugin `@tailwindcss/vite` is not installed in $base_name" } }
+        }
+        if np.get_view("preact") is .Some(x) && x.as_bool() == .Some(true) {
+            c.preact = preact_dir(real_cfg) ?? { plugins.Worker.shutdown(); fail Decline { why: "the plugin `@preact/preset-vite` is not installed in $base_name" } }
+        }
+        if np.get_view("vue") is .Some(x) && x.as_bool() == .Some(true) {
+            c.vue = vue_dir(real_cfg) ?? { plugins.Worker.shutdown(); fail Decline { why: "the plugin `@vitejs/plugin-vue` is not installed in $base_name" } }
+        }
+        if np.get_view("svelte") is .Some(x) && x.as_bool() == .Some(true) {
+            c.svelte = svelte_dir(real_cfg) ?? { plugins.Worker.shutdown(); fail Decline { why: "the plugin `@sveltejs/vite-plugin-svelte` is not installed in $base_name" } }
+        }
+        if np.get_view("solid") is .Some(x) && x.as_bool() == .Some(true) {
+            let kind = if np.get_view("solidKind") is .Some(k) { k.as_str() ?? "v3" } else { "v3" }
+            let pkg = if kind == "v3" { "@solidjs/vite-plugin" } else { "vite-plugin-solid" }
+            c.solid = solid_dir(real_cfg, pkg) ?? { plugins.Worker.shutdown(); fail Decline { why: "the plugin `$pkg` is not installed in $base_name" } }
+            c.solid_kind = kind
+        }
+        if np.get_view("tsconfigPaths") is .Some(x) && x.as_bool() == .Some(true) {
+            c.tsconfig_paths_plugin = tsconfig_paths_dir(real_cfg) ?? { plugins.Worker.shutdown(); fail Decline { why: "the plugin `vite-tsconfig-paths` is not installed in $base_name" } }
+        }
+    }
+
+    if parsed.get_view("customHooks") is .Some(ch) {
+        if ch.get_view("names") is .Some(arr) {
+            for i in 0..arr.len() {
+                if arr.at_view(i) is .Some(item) && item.as_str() is .Some(s) { c.custom_plugins.push(s) }
+            }
+        }
+        c.has_plugin_resolve_id = ch.get_view("resolveId") is .Some(x) && x.as_bool() == .Some(true)
+        c.has_plugin_load = ch.get_view("load") is .Some(x) && x.as_bool() == .Some(true)
+        c.has_plugin_transform_pre = ch.get_view("transformPre") is .Some(x) && x.as_bool() == .Some(true)
+        c.has_plugin_transform_normal = ch.get_view("transformNormal") is .Some(x) && x.as_bool() == .Some(true)
+        c.has_plugin_transform_post = ch.get_view("transformPost") is .Some(x) && x.as_bool() == .Some(true)
+        c.has_plugin_html_pre = ch.get_view("htmlPre") is .Some(x) && x.as_bool() == .Some(true)
+        c.has_plugin_html_post = ch.get_view("htmlPost") is .Some(x) && x.as_bool() == .Some(true)
+    }
+
+    let config_sources: Vec<str> = [real_cfg.clone()]
+    if parsed.get_view("dependencies") is .Some(deps_arr) {
+        for i in 0..deps_arr.len() {
+            if deps_arr.at_view(i) is .Some(item) && item.as_str() is .Some(s) && !config_sources.contains(s) {
+                config_sources.push(s)
+            }
+        }
+    }
+
+    finalize_config(mut c, cli, root, base, public, env_dir, prefixes, cache, real_cfg, input_name, config_sources) catch {
+        Decline { why, quiet, broken, try_worker } => {
+            plugins.Worker.shutdown()
+            fail Decline { why, quiet, broken, try_worker }
+        }
+    }
+
+    if !from_cache {
+        let dep_files = c.sources.clone()
+        if package_dir(c.root) is .Some(pd) { push_unique(mut dep_files, "$pd/package.json") }
+        if !c.workspace.is_empty() && c.workspace != c.root { push_unique(mut dep_files, "${c.workspace}/package.json") }
+        write_worker_cache(cache_file, real_cfg, mode_in, cli_mode, node_env, pkg_dir, env_h, dep_files, line)
+    }
+
+    // If no custom dev hooks are active (e.g. only `apply: 'build'` plugins), shut down the worker
+    // immediately so the dev server runs with zero Node processes.
+    let needs_worker = c.has_plugin_resolve_id || c.has_plugin_load || c.has_plugin_transform_pre || c.has_plugin_transform_normal || c.has_plugin_transform_post || c.has_plugin_html_pre || c.has_plugin_html_post
+    if !needs_worker { plugins.Worker.shutdown() }
+    c
+}
+
+priv fn apply_worker_server(srv: std.json.Value, cli: Cli, base_name: str, mut c: Config) fails { Decline } {
+    if cli.port.is_none() && srv.get_view("port") is .Some(p) && p.as_u64() is .Some(n) { c.port = n.to_u16() }
+    if cli.strict_port.is_none() && srv.get_view("strictPort") is .Some(sp) && sp.as_bool() is .Some(b) { c.strict_port = b }
+    if cli.cors.is_none() && srv.get_view("cors") is .Some(co) && co.as_bool() is .Some(b) { c.cors = b; c.cors_any = b }
+    if cli.host == Host.Default && srv.get_view("host") is .Some(hv) {
+        if hv.as_bool() is .Some(b) { c.host = if b { Host.All } else { Host.Off } }
+        else if hv.as_str() is .Some(hs) { c.host = Host.Name(hs) }
+    }
+    if srv.get_view("allowedHosts") is .Some(ah) {
+        if ah.as_bool() == .Some(true) { c.all_hosts = true }
+        else {
+            for i in 0..ah.len() {
+                if ah.at_view(i) is .Some(item) && item.as_str() is .Some(s) { c.allowed_hosts.push(s) }
+            }
+        }
+    }
+    if srv.get_view("headers") is .Some(std.json.Value.Object { keys: hk, values: hv }) {
+        for i in 0..hk.len() {
+            if hv[i].as_str() is .Some(s) { c.headers.set(hk[i], s) }
+        }
+    }
+    if srv.get_view("forwardConsole") is .Some(fc) && fc.as_bool() is .Some(b) { c.forward_console = b }
+    if srv.get_view("overlay") is .Some(ov) && ov.as_bool() is .Some(b) { c.overlay = b }
+    if srv.get_view("fs") is .Some(fs_obj) {
+        if fs_obj.get_view("strict") is .Some(st) && st.as_bool() is .Some(b) { c.fs_strict = b }
+        if fs_obj.get_view("allow") is .Some(al) {
+            for i in 0..al.len() {
+                if al.at_view(i) is .Some(item) && item.as_str() is .Some(s) { c.fs_allow.push(s) }
+            }
+        }
+        if fs_obj.get_view("deny") is .Some(dn) {
+            let patterns: Vec<str> = []
+            for i in 0..dn.len() {
+                if dn.at_view(i) is .Some(item) && item.as_str() is .Some(pat) {
+                    if !is_supported_deny_glob(pat) { fail Decline { why: "`server.fs.deny` in $base_name" } }
+                    patterns.push(pat)
+                }
+            }
+            c.fs_deny = move patterns
+        }
+    }
+    if srv.get_view("proxy") is .Some(pr) {
+        for i in 0..pr.len() {
+            let .Some(item) = pr.at_view(i) else { continue }
+            let ctx = if item.get_view("context") is .Some(x) { x.as_str() ?? "" } else { "" }
+            let target_str = if item.get_view("target") is .Some(x) { x.as_str() ?? "" } else { "" }
+            if ctx.starts_with("^") && !is_supported_proxy_regex(ctx) { fail Decline { why: "`server.proxy` regex `$ctx` in $base_name" } }
+            let shorthand = item.get_view("shorthand") is .Some(x) && x.as_bool() == .Some(true)
+            let change_origin = if shorthand { true } else { item.get_view("changeOrigin") is .Some(x) && x.as_bool() == .Some(true) }
+            let ws = item.get_view("ws") is .Some(x) && x.as_bool() == .Some(true)
+            let secure = !(item.get_view("secure") is .Some(x) && x.as_bool() == .Some(false))
+            let prepend_path = !(item.get_view("prependPath") is .Some(x) && x.as_bool() == .Some(false))
+            let ignore_path = item.get_view("ignorePath") is .Some(x) && x.as_bool() == .Some(true)
+            let timeout = if item.get_view("timeout") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+            let proxy_timeout = if item.get_view("proxyTimeout") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+            let rewrite_ws_origin = item.get_view("rewriteWsOrigin") is .Some(x) && x.as_bool() == .Some(true)
+            let xfwd = item.get_view("xfwd") is .Some(x) && x.as_bool() == .Some(true)
+            let headers = Vars {}
+            if item.get_view("headers") is .Some(std.json.Value.Object { keys: hk, values: hv }) {
+                for j in 0..hk.len() { if hv[j].as_str() is .Some(s) { headers.set(hk[j], s) } }
+            }
+            match parse_proxy_target(target_str) {
+                .Tls => fail Decline { why: "`server.proxy` HTTPS target in $base_name" }
+                .Invalid => fail Decline { why: "`server.proxy` target in $base_name" }
+                .Ok { scheme, host, port, base_path, base_query, origin, host_header } => {
+                    c.proxy.push(ProxyRule {
+                        context: ctx, target: target_str, scheme: scheme.clone(), host, port, base_path, base_query, origin, host_header
+                        change_origin, ws: ws || scheme == "ws", headers, secure, prepend_path, ignore_path
+                        timeout, proxy_timeout, rewrite_ws_origin, xfwd
+                    })
+                }
+            }
+        }
+    }
+}

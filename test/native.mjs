@@ -59,17 +59,18 @@ export async function startCommand(file, root, { args = [], env = {}, native, on
   return {
     child, url, origin, port: Number(port), events: () => readLines(log),
     /** Who has served until now: `node` is the reason why it is Node, or null. `wrong` when not everything says the same. */
-    who({ allowCssWorker = false, allowSolidWorker = false, allowVueWorker = false, allowSvelteWorker = false, allowTanstackSsrWorker = false } = {}) {
+    who({ allowCssWorker = false, allowSolidWorker = false, allowVueWorker = false, allowSvelteWorker = false, allowTanstackSsrWorker = false, allowPluginWorker = false } = {}) {
       const events = readLines(log);
       const node = events.find((e) => e.event === "fallback")?.reason ?? null;
       const is = program(child.pid, port);
-      const extraChildren = (allowCssWorker || allowSolidWorker || allowVueWorker || allowSvelteWorker || allowTanstackSsrWorker)
+      const extraChildren = (allowCssWorker || allowSolidWorker || allowVueWorker || allowSvelteWorker || allowTanstackSsrWorker || allowPluginWorker)
         ? is.startedArgs.filter((a) =>
             !(allowCssWorker && a.includes("blood/css-worker.mjs")) &&
             !(allowSolidWorker && a.includes("blood/solid-worker.mjs")) &&
             !(allowVueWorker && a.includes("blood/vue-worker.mjs")) &&
             !(allowSvelteWorker && a.includes("blood/svelte-worker.mjs")) &&
-            !(allowTanstackSsrWorker && a.includes("blood/tanstack-ssr-worker.mjs")))
+            !(allowTanstackSsrWorker && a.includes("blood/tanstack-ssr-worker.mjs")) &&
+            !(allowPluginWorker && a.includes("plugin-worker.mjs")))
         : is.started;
       const wrong = child.exitCode !== null ? `it had ended with ${child.exitCode}`
         : !is.listens.includes(child.pid) ? `the port belongs to ${is.listens}, not to ${child.pid}`
@@ -108,6 +109,7 @@ export async function valuesOf(vite, inline = {}) {
     forwardConsole: !!(c.server.forwardConsole?.enabled ?? c.server.forwardConsole), clearScreen: c.clearScreen !== false,
     port: c.server.port, inlineLimit: c.build.assetsInlineLimit, host: host === undefined ? null : host, logLevel: c.logLevel ?? "info",
     envPrefix: [c.envPrefix ?? "VITE_"].flat(), allowedHosts: c.server.allowedHosts === true ? [] : c.server.allowedHosts, fsAllow: c.server.fs.allow, fsDeny: c.server.fs.deny,
+    dedupe: c.resolve.dedupe ?? [],
     input: input ? (typeof input === "string" ? [input] : Object.values(input)).map((f) => path.resolve(c.root, f)) : [],
     optimizeInclude: c.optimizeDeps.include ?? [],
     optimizeExclude: c.optimizeDeps.exclude ?? [],

@@ -17,11 +17,11 @@ priv fn base_answers(base: str, files: Vec<(str, str)>, asks: Vec<Ask>) -> Vec<B
     write(root, "node_modules/vite/dist/client/env.mjs", "const defines = __DEFINES__;\n")?
     write(root, "vite.config.js", "export default { base: ${text.quote(base)} }\n")?
     for (name, content) in files { write(root, name, content)? }
-    let site = site_of(conf.load(conf.read_cli([])?, root)?)?
+    let site = site_of(provide { plugins.Off } { conf.load(conf.read_cli([])?, root)? })?
     let poller = std.sys.Poll.open()?
     let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
     let out: Vec<BaseReply> = []
-    provide { state.Live(move waker), tailwind.Off, solid.Off, vue.Off, svelte.Off, tanstack.SsrOff } {
+    provide { state.Live(move waker), plugins.Off, tailwind.Off, solid.Off, vue.Off, svelte.Off, tanstack.SsrOff } {
         state.State.put_public("/icon.svg", true)
         for a in asks {
             let headers: Vec<http.Header> = [http.Header { name: "host", value: "localhost:5173" }]

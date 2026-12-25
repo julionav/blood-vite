@@ -71,6 +71,7 @@ pub struct Config {
     proxy: Vec<ProxyRule>
     overlay: bool
     aliases: Vec<Alias>
+    dedupe: Vec<str> = []
     tsconfig_paths: bool = false
     fs_strict: bool
     fs_allow: Vec<str>
@@ -122,6 +123,16 @@ pub struct Config {
     /// What the terminal says it is
     product: str
     version: str
+    /// Hybrid JS plugin hook bridge metadata (`plugin-worker.mjs`)
+    plugin_worker_script: str = ""
+    custom_plugins: Vec<str> = []
+    has_plugin_resolve_id: bool = false
+    has_plugin_load: bool = false
+    has_plugin_transform_pre: bool = false
+    has_plugin_transform_normal: bool = false
+    has_plugin_transform_post: bool = false
+    has_plugin_html_pre: bool = false
+    has_plugin_html_post: bool = false
 }
 
 /// What the file, the command line and the environment came to, for the tests that compare it with Vite.
@@ -138,7 +149,7 @@ pub fn Config.to_json(c: Config) -> str {
     out.push("\"port\":${c.port},\"inlineLimit\":${c.inline_limit},")
     out.push("\"host\":${match c.host { .Default => "null", .All => "true", .Off => "false", .Name(n) => text.quote(n) }},")
     out.push("\"logLevel\":${match c.log_level { .Silent => "\"silent\"", .Error => "\"error\"", .Warn => "\"warn\"", .Info => "\"info\"" }},")
-    for (name, list) in [("envPrefix", c.env_prefixes.clone()), ("allowedHosts", c.allowed_hosts.clone()), ("fsAllow", c.fs_allow.clone()), ("fsDeny", c.fs_deny.clone()), ("input", c.input.clone()), ("optimizeInclude", c.optimize_include.clone()), ("optimizeExclude", c.optimize_exclude.clone())] {
+    for (name, list) in [("envPrefix", c.env_prefixes.clone()), ("allowedHosts", c.allowed_hosts.clone()), ("fsAllow", c.fs_allow.clone()), ("fsDeny", c.fs_deny.clone()), ("dedupe", c.dedupe.clone()), ("input", c.input.clone()), ("optimizeInclude", c.optimize_include.clone()), ("optimizeExclude", c.optimize_exclude.clone())] {
         out.push("${text.quote(name)}:[")
         for i in 0..list.len() { if i > 0 { out.push(",") }; out.push(text.quote(list[i])) }
         out.push("],")
@@ -437,7 +448,7 @@ priv fn read_file(path: str, mode: str) -> File needs { tools.Native, std.sys.En
         fail Decline { why: "a syntax error in ${url.base_name(path)}", broken: "${build_failed(problems)}" }
     } }
     let val = read_static(real, source, mode) catch { Unproven { why, at } => {
-        fail Decline { why: "$why in ${url.base_name(path)}:${text.pos_at(source, at).line}" }
+        fail Decline { why: "$why in ${url.base_name(path)}:${text.pos_at(source, at).line}", try_worker: true }
     } }
     File { path: real, source, val }
 }
@@ -532,7 +543,7 @@ priv fn not_asked_for_node() needs { std.sys.Env } fails { Decline } {
 }
 
 /// Everything that is known before the server listens, or why Node has to do it.
-pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Decline } {
+pub fn load(cli: Cli, cwd: str) -> Config needs { plugins.Worker, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Decline } {
     let node_env = std.sys.Env.var("NODE_ENV") ?? ""
     if node_env.is_empty() { node_env = "development" }
     if node_env == "production" { fail Decline { why: "NODE_ENV=production" } }
@@ -540,20 +551,34 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     let started = resolve_path(cwd, cli.root)
     let path = find_config(cli, cwd, started)?
     let mode: str = cli.mode.clone() ?? "development"
+    try {
+        load_static_tier(cli, cwd, started, path, mode, node_env)?
+    } catch {
+        Decline { why, quiet, broken, try_worker } => {
+            if try_worker && broken.is_empty() && !path.is_empty() {
+                return load_via_worker(cli, cwd, started, path, mode, node_env, why)?
+            }
+            fail Decline { why, quiet, broken, try_worker: false }
+        }
+    }
+}
+
+priv fn load_static_tier(cli: Cli, cwd: str, started: str, path: str, mode_in: str, node_env: str) -> Config needs { tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Decline } {
+    let mode = mode_in.clone()
     let found = File { path: "", source: "", val: Val.Object { keys: [], values: [] } }
-    let seen: str = ""
+    let config_sources: Vec<str> = []
     if !path.is_empty() {
-        seen = fingerprint([path.clone()])
         found = read_file(path, mode)?
         // The mode of the file is only known now, and the file can depend on it.
         if cli.mode.is_none() && found.val.get("mode") is .Some(v) {
             mode = found.text("mode", v)?
             found = read_file(path, "development")?
         }
+        config_sources.push(found.path.clone())
     }
     let .Object { keys, values } = found.val else { fail found.no("something that is no object") }
     let c = Config {
-        root: "", base: "/", raw_base: "/", mode: mode.clone(), node_env: move node_env, config_file: path.clone(), public_dir: "", cache_dir: "", workspace: ""
+        root: "", base: "/", raw_base: "/", mode: mode.clone(), node_env: node_env.clone(), config_file: path.clone(), public_dir: "", cache_dir: "", workspace: ""
         env: Vars {}, env_prefixes: [], define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true, cors_any: cli.cors == .Some(true)
         all_hosts: false, allowed_hosts: [], headers: Vars {}, proxy: [], overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
         package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
@@ -620,8 +645,25 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     }
     let input_name = if top_input.is_some() { "input" } else { "build.rolldownOptions.input" }
     c.input = move top_input ?? move build_input
+    finalize_config(mut c, cli, root, base, public, env_dir, prefixes, cache, found.path, input_name, config_sources)?
+    c
+}
+
+pub fn finalize_config(
+    mut c: Config,
+    cli: Cli,
+    root: str,
+    base: str,
+    public: Option<str>,
+    env_dir: str,
+    prefixes: Vec<str>,
+    cache: str,
+    config_real_path: str,
+    input_name: str,
+    config_sources: Vec<str>,
+) needs { tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { Decline } {
     if !c.react.is_empty() {
-        for dep in ["react", "react-dom", "react/jsx-dev-runtime", "react/jsx-runtime"] { c.optimize_include.push(dep.clone()) }
+        for dep in ["react", "react-dom", "react/jsx-dev-runtime", "react/jsx-runtime"] { push_unique(mut c.optimize_include, dep) }
     }
     if !c.preact.is_empty() {
         for (find, to) in [
@@ -630,7 +672,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
             ("react/jsx-runtime", "preact/jsx-runtime")
             ("react", "preact/compat")
         ] { c.aliases.push(Alias { find: find.clone(), to: to.clone() }) }
-        for dep in ["preact", "preact/jsx-runtime", "preact/jsx-dev-runtime", "preact/debug", "preact/devtools"] { c.optimize_include.push(dep.clone()) }
+        for dep in ["preact", "preact/jsx-runtime", "preact/jsx-dev-runtime", "preact/debug", "preact/devtools"] { push_unique(mut c.optimize_include, dep) }
     }
     // The size of its own limit is in `build` too.
     let (raw_base, full_base) = read_base(cli.base ?? base)?
@@ -653,13 +695,14 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     if !is_dir(c.root) { fail Decline { why: "the folder `$root` is not there" } }
     // Vite says something about a path with these.
     if c.root.contains("#") || c.root.contains("?") || c.root.contains("%") || c.root.contains("\\") { fail Decline { why: "the folder of the project has `#`, `?`, `%` or `\\` in its name" } }
+    let config_base = if config_real_path.is_empty() { "" } else { url.base_name(config_real_path).to_owned() }
     for i in 0..c.input.len() {
-        let path = resolve_path(c.root, c.input[i])
-        if !is_file(path) { fail found.no("`$input_name`") }
-        c.input[i] = path
+        let p = resolve_path(c.root, c.input[i])
+        if !is_file(p) { fail Decline { why: "`$input_name` in $config_base" } }
+        c.input[i] = p
     }
     c.workspace = workspace_root(c.root)
-    for from in [c.root.clone(), if path.is_empty() { c.root.clone() } else { url.dir(found.path).to_owned() }] {
+    for from in [c.root.clone(), if config_real_path.is_empty() { c.root.clone() } else { url.dir(config_real_path).to_owned() }] {
         if package_dir(from) is .Some(dir) && read_json("$dir/package.json").is_none() { fail Decline { why: "a package.json that cannot be read ($dir/package.json)" } }
     }
     if c.mode == "local" { fail Decline { why: "the mode `local`" } }
@@ -674,9 +717,11 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     if !c.svelte.is_empty() {
         for cfg in ["svelte.config.js", "svelte.config.ts", "svelte.config.mjs", "svelte.config.mts"] { env_files.push("${c.root}/$cfg") }
     }
-    c.seen = "$seen${fingerprint(env_files)}"
-    if !found.path.is_empty() { c.sources.push(found.path.clone()) }
-    c.sources.append_move(move env_files)
+    let all_sources: Vec<str> = []
+    for s in config_sources { if !all_sources.contains(s) { all_sources.push(s.clone()) } }
+    for s in env_files { if !all_sources.contains(s) { all_sources.push(s.clone()) } }
+    c.seen = fingerprint(all_sources)
+    c.sources = move all_sources
     let user = load_env(resolve_path(c.root, env_dir), c.mode, prefixes)?
     c.env_prefixes = prefixes.clone()
     for i in 0..user.names.len() { c.env.set(user.names[i], text.quote(user.values[i])) }
@@ -685,7 +730,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     c.env.set("DEV", "true")
     c.env.set("PROD", "false")
     if postcss_config(c.root, c.workspace) is .Some(file) { fail Decline { why: "PostCSS (${url.relative(c.root, file)})" } }
-    c.package = find_package(c.root)?
+    if c.package.is_empty() { c.package = find_package(c.root)? }
     not_patched(c.package)?
     // `DISPLAY_VERSION` of the Node engine
     if read_json("${c.package}/package.json") is .Some(p) && p.get_view("name") is .Some(name) && name.as_str() == .Some("blood-vite") && p.get_view("version") is .Some(v) && v.as_str() is .Some(own) {
@@ -703,7 +748,6 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     c.fs_allow = move dirs
     if c.host is .Name(name) { c.allowed_hosts.push(name.clone()) }
     c.token = token() catch { _ => fail Decline { why: "no random numbers" } }
-    c
 }
 
 /// The folder where pnpm has packages for all projects.
@@ -831,6 +875,7 @@ priv fn vue_dir(config: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 priv fn apply_vue_defaults(mut c: Config) {
+    push_unique(mut c.dedupe, "vue")
     set_define_if_missing(mut c.define, "__VUE_OPTIONS_API__", "true")
     set_define_if_missing(mut c.define, "__VUE_PROD_DEVTOOLS__", "false")
     set_define_if_missing(mut c.define, "__VUE_PROD_HYDRATION_MISMATCH_DETAILS__", "false")
@@ -1175,10 +1220,10 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                 c.solid = solid_dir(f.path, package) ?? { fail f.no("the plugin `$package` is not installed") }
                 c.solid_kind = if package == "@solidjs/vite-plugin" { "v3" } else { "v2" }
             } else {
-                fail f.no("the plugin `$package`")
+                fail Decline { why: "the plugin `$package` in ${url.base_name(f.path)}", try_worker: true }
             }
         }
-        _ => fail f.no("a plugin")
+        _ => fail Decline { why: "a plugin in ${url.base_name(f.path)}", try_worker: true }
     }
 }
 
@@ -1196,6 +1241,14 @@ priv fn File.resolve(f: File, v: Val, mut c: Config) fails { Decline } {
                         f.alias(f.text("resolve.alias", one.get("find") ?? Val.Null)?, one.get("replacement") ?? Val.Null, mut c)?
                     }
                     _ => fail f.no("`resolve.alias`")
+                }
+            }
+            "dedupe" => {
+                let .List(list) = values[i] else { fail f.no("`resolve.dedupe`") }
+                for one in list {
+                    let pkg = f.text("resolve.dedupe", one)?
+                    if pkg.is_empty() { fail f.no("`resolve.dedupe`") }
+                    push_unique(mut c.dedupe, pkg)
                 }
             }
             "tsconfigPaths" => c.tsconfig_paths = f.flag("resolve.tsconfigPaths", values[i])?

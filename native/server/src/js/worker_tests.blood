@@ -73,7 +73,7 @@ test "new URL matcher recognizes valid forms and rejects invalid ones" {
 }
 
 test "end-to-end non-root base new URL, workers, glob, and dynamic import helper" {
-    provide { std.sys.Host, tools.Native } {
+    provide { std.sys.Host, tools.Native, plugins.Off } {
         let tmp = std.r#test.TempDir.with_prefix("bv-w5-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?

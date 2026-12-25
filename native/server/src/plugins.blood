@@ -1,0 +1,370 @@
+/// Hybrid JS config & custom dev plugin hook bridge (`plugin-worker.mjs`).
+/// Keeps the dev server in Blood (HTTP, WS HMR, watcher, module graph, Oxc, oxc_resolver,
+/// Rolldown dep-opt, Tailwind v4 cache, React Fast Refresh) while delegating ONLY custom JS
+/// dev plugin hooks (`transformIndexHtml`, `resolveId`, `load`, `transform`) to a single
+/// persistent stdin/stdout NDJSON Node worker with zero TCP ports and guaranteed cleanup.
+namespace plugins
+
+pub struct Resolved {
+    id: str
+    external: bool
+}
+
+pub struct LoadedModule {
+    code: str
+    map: Option<str>
+}
+
+pub struct TransformResult {
+    changed: bool
+    code: str
+    map: Option<str>
+}
+
+/// Service owning the lazy persistent Node plugin worker process.
+pub shareable service Worker default Off {
+    fn load_config(script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str
+    fn warmup(c: conf.Config)
+    fn shutdown()
+    fn transform_html(c: conf.Config, stage: str, html: str, html_path: str, filename: str, original_url: str) -> str fails { state.Unsupported }
+    fn resolve_id(c: conf.Config, spec: str, importer: str) -> Option<Resolved>
+    fn load_module(c: conf.Config, id: str) -> Option<LoadedModule>
+    fn transform_code(c: conf.Config, stage: str, id: str, code: str) -> TransformResult fails { state.Broken }
+}
+
+priv linear struct WorkerSlot {
+    children: Vec<std.sys.IoChild>
+    next_id: u64
+    pending: std.bytes.Bytes
+    loaded_key: str
+}
+
+priv fn shutdown_slot(move s: WorkerSlot) needs { std.sys.Process } {
+    let WorkerSlot { children, next_id: _, pending: _, loaded_key: _ } = move s
+    Vec.drain_with(move children) { move child => {
+        let c = move child
+        c.close_stdin()
+        let _ = try c.wait_within(500000000)
+        c.abort()
+    } }
+}
+
+priv fn close_slot(move slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>) needs { std.sys.Process } {
+    std.sync.Shared.release_mutex_with(move slot) { move s => shutdown_slot(move s) }
+}
+
+/// Resolves the `node` executable once before spawning worker threads.
+pub fn resolve_node() -> str needs { std.sys.Env } {
+    std.sys.Env.var("BLOOD_VITE_NODE") ?? "node"
+}
+
+/// Resolves `plugin-worker.mjs` from `BLOOD_VITE_PLUGIN_WORKER` or `${package_dir}/blood/plugin-worker.mjs`.
+pub fn resolve_script(package_dir: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("BLOOD_VITE_PLUGIN_WORKER") is .Some(p) && !p.is_empty() && conf.is_file(p) {
+        return p
+    }
+    let bundled = "$package_dir/blood/plugin-worker.mjs"
+    if conf.is_file(bundled) { return bundled }
+    ""
+}
+
+/// Live worker layer: starts zero child processes until Tier-2 config evaluation or a custom hook
+/// is invoked, reuses one persistent `node plugin-worker.mjs` child, and tears it down in `defer`.
+pub layer Live(node: str): Worker needs { std.sys.Process, std.sys.Fs } {
+    let slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>> = std.sync.Shared.new_mutex<WorkerSlot>(WorkerSlot {
+        children: Vec.new_linear<std.sys.IoChild>()
+        next_id: 1
+        pending: std.bytes.Bytes.new()
+        loaded_key: ""
+    })
+    defer close_slot(move slot)
+
+    fn load_config(script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str {
+        std.sync.Shared.with_mutex(slot) { mut s =>
+            run_load_config(mut s, node, script, package_dir, config_file, root, mode, cli_mode)
+        }
+    }
+
+    fn warmup(c: conf.Config) {
+        std.sync.Shared.with_mutex(slot) { mut s =>
+            let _ = ensure_loaded(mut s, node, c)
+        }
+    }
+
+    fn shutdown() {
+        std.sync.Shared.with_mutex(slot) { mut s =>
+            drain_children(mut s)
+            s.loaded_key = ""
+        }
+    }
+
+    fn transform_html(c: conf.Config, stage: str, html: str, html_path: str, filename: str, original_url: str) -> str fails { state.Unsupported } {
+        std.sync.Shared.with_mutex(slot) { mut s =>
+            run_transform_html(mut s, node, c, stage, html, html_path, filename, original_url)?
+        }
+    }
+
+    fn resolve_id(c: conf.Config, spec: str, importer: str) -> Option<Resolved> {
+        std.sync.Shared.with_mutex(slot) { mut s =>
+            run_resolve_id(mut s, node, c, spec, importer)
+        }
+    }
+
+    fn load_module(c: conf.Config, id: str) -> Option<LoadedModule> {
+        std.sync.Shared.with_mutex(slot) { mut s =>
+            run_load_module(mut s, node, c, id)
+        }
+    }
+
+    fn transform_code(c: conf.Config, stage: str, id: str, code: str) -> TransformResult fails { state.Broken } {
+        std.sync.Shared.with_mutex(slot) { mut s =>
+            run_transform_code(mut s, node, c, stage, id, code)?
+        }
+    }
+}
+
+/// No-op layer for unit tests that do not spawn Node.
+pub layer Off: Worker {
+    fn load_config(_script: str, _package_dir: str, _config_file: str, _root: str, _mode: str, _cli_mode: str) -> str { "" }
+    fn warmup(_c: conf.Config) {}
+    fn shutdown() {}
+    fn transform_html(_c: conf.Config, _stage: str, html: str, _html_path: str, _filename: str, _original_url: str) -> str fails { state.Unsupported } { html.clone() }
+    fn resolve_id(_c: conf.Config, _spec: str, _importer: str) -> Option<Resolved> { .None }
+    fn load_module(_c: conf.Config, _id: str) -> Option<LoadedModule> { .None }
+    fn transform_code(_c: conf.Config, _stage: str, _id: str, code: str) -> TransformResult fails { state.Broken } {
+        TransformResult { changed: false, code: code.clone(), map: .None }
+    }
+}
+
+priv fn drain_children(mut s: WorkerSlot) needs { std.sys.Process } {
+    let old = std.mem.replace(mut s.children, Vec.new_linear<std.sys.IoChild>())
+    Vec.drain_with(move old) { move child => {
+        let c = move child
+        c.close_stdin()
+        let _ = try c.wait_within(500000000)
+        c.abort()
+    } }
+    s.pending.clear()
+}
+
+priv fn spawn_worker(node: str, script: str, cwd: str) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    if script.is_empty() { return .None }
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = [node.clone(), script.clone()]
+    cmd.cwd = cwd.clone()
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Inherit
+        own_group: true
+        reset_sigpipe: true
+        detached: false
+    }
+    (try std.sys.spawn_io(cmd, opts)).ok()
+}
+
+priv fn read_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> Option<str> {
+    let timeout_ns: u64 = 60000000000
+    loop {
+        let view = pending.view_of()
+        let nl: Option<u64> = .None
+        for i in 0..view.len() {
+            if view[i] == '\n' { nl = .Some(i); break }
+        }
+        if nl is .Some(at) {
+            let line = std.text.from_utf8_lossy(view[0..at])
+            let rest = std.bytes.Bytes.with_capacity(view.len() - at - 1)
+            if at + 1 < view.len() { rest.push_bytes(view[at + 1..view.len()]) }
+            pending = move rest
+            return .Some(line)
+        }
+        let got = child.read_stdout_within(mut pending, timeout_ns) catch { std.sys.IoError { .. } => return .None }
+        if got == 0 { return .None }
+    }
+}
+
+priv fn encode_load_config(id: u64, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str("{\"id\":$id,\"cmd\":\"load_config\",\"packageDir\":")
+    text.push_quoted(mut out, package_dir)
+    out.push_str(",\"configFile\":")
+    text.push_quoted(mut out, config_file)
+    out.push_str(",\"root\":")
+    text.push_quoted(mut out, root)
+    out.push_str(",\"mode\":")
+    text.push_quoted(mut out, mode)
+    out.push_str(",\"cliMode\":")
+    text.push_quoted(mut out, cli_mode)
+    out.push_str("}\n")
+    text.of(move out)
+}
+
+priv fn config_key(config_file: str, root: str, mode: str) -> str { "$config_file\0$root\0$mode" }
+
+priv fn send_raw(mut slot: WorkerSlot, node: str, script: str, cwd: str, payload: str) -> Option<str> needs { std.sys.Process } {
+    let child = if !Vec.is_empty_linear(slot.children) {
+        Vec.pop_linear(mut slot.children) catch { NotFound { .. } => spawn_worker(node, script, cwd) ?? { return .None } }
+    } else {
+        slot.pending.clear()
+        spawn_worker(node, script, cwd) ?? { return .None }
+    }
+    let write_ok = (try child.write_all(std.bytes.of_str(payload))).is_ok()
+    let line_opt: Option<str> = if write_ok { read_line(mut child, mut slot.pending) } else { .None }
+    if line_opt is .Some(line) {
+        Vec.push_linear(mut slot.children, move child)
+        return .Some(line)
+    }
+    child.abort()
+    slot.pending.clear()
+    slot.loaded_key = ""
+    .None
+}
+
+priv fn run_load_config(mut slot: WorkerSlot, node: str, script: str, package_dir: str, config_file: str, root: str, mode: str, cli_mode: str) -> str needs { std.sys.Process } {
+    for _ in 0..2 {
+        let id = slot.next_id
+        slot.next_id += 1
+        let req = encode_load_config(id, package_dir, config_file, root, mode, cli_mode)
+        if send_raw(mut slot, node, script, root, req) is .Some(line) {
+            slot.loaded_key = config_key(config_file, root, mode)
+            return line
+        }
+    }
+    ""
+}
+
+/// Ensures the worker is alive and has loaded `c`'s config (used after a warm config cache hit or crash recovery).
+priv fn ensure_loaded(mut slot: WorkerSlot, node: str, c: conf.Config) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let wanted = config_key(c.config_file, c.root, c.mode)
+    if !Vec.is_empty_linear(slot.children) && slot.loaded_key == wanted { return true }
+    let script = c.plugin_worker_script
+    if script.is_empty() || !conf.is_file(script) { return false }
+    let cli_mode = c.cli_mode.clone() ?? ""
+    let line = run_load_config(mut slot, node, script, c.package, c.config_file, c.root, c.mode, cli_mode)
+    if line.is_empty() { return false }
+    let parsed = (try std.json.Value.parse(line)).ok() ?? { return false }
+    parsed.get_view("ok") is .Some(ok) && ok.as_bool() == .Some(true)
+}
+
+priv fn run_transform_html(mut slot: WorkerSlot, node: str, c: conf.Config, stage: str, html: str, html_path: str, filename: str, original_url: str) -> str needs { std.sys.Process, std.sys.Fs } fails { state.Unsupported } {
+    for attempt in 0..2 {
+        if !ensure_loaded(mut slot, node, c) {
+            if attempt == 1 { fail state.Unsupported { why: "plugin worker failed during transformIndexHtml" } }
+            continue
+        }
+        let id = slot.next_id
+        slot.next_id += 1
+        let out = std.bytes.Bytes.with_capacity(html.len() + 256)
+        out.push_str("{\"id\":$id,\"cmd\":\"transform_html\",\"stage\":")
+        text.push_quoted(mut out, stage)
+        out.push_str(",\"html\":")
+        text.push_quoted(mut out, html)
+        out.push_str(",\"path\":")
+        text.push_quoted(mut out, html_path)
+        out.push_str(",\"filename\":")
+        text.push_quoted(mut out, filename)
+        out.push_str(",\"originalUrl\":")
+        text.push_quoted(mut out, original_url)
+        out.push_str("}\n")
+        if send_raw(mut slot, node, c.plugin_worker_script, c.root, text.of(move out)) is .Some(line) {
+            let v = (try std.json.Value.parse(line)).ok() ?? {
+                fail state.Unsupported { why: "invalid JSON from plugin worker during transformIndexHtml" }
+            }
+            if v.get_view("ok") is .Some(ok) && ok.as_bool() == .Some(true) {
+                if v.get_view("html") is .Some(h) && h.as_str() is .Some(res) { return res }
+                return html.clone()
+            }
+            let msg = if v.get_view("message") is .Some(m) { m.as_str() ?? "transformIndexHtml failed" } else { "transformIndexHtml failed" }
+            fail state.Unsupported { why: msg }
+        }
+    }
+    fail state.Unsupported { why: "plugin worker exited during transformIndexHtml" }
+}
+
+priv fn run_resolve_id(mut slot: WorkerSlot, node: str, c: conf.Config, spec: str, importer: str) -> Option<Resolved> needs { std.sys.Process, std.sys.Fs } {
+    for _ in 0..2 {
+        if !ensure_loaded(mut slot, node, c) { return .None }
+        let id = slot.next_id
+        slot.next_id += 1
+        let out = std.bytes.Bytes.with_capacity(spec.len() + importer.len() + 128)
+        out.push_str("{\"id\":$id,\"cmd\":\"resolve_id\",\"spec\":")
+        text.push_quoted(mut out, spec)
+        out.push_str(",\"importer\":")
+        text.push_quoted(mut out, importer)
+        out.push_str("}\n")
+        if send_raw(mut slot, node, c.plugin_worker_script, c.root, text.of(move out)) is .Some(line) {
+            let v = (try std.json.Value.parse(line)).ok() ?? { return .None }
+            if v.get_view("ok") is .Some(ok) && ok.as_bool() == .Some(true) && v.get_view("matched") is .Some(m) && m.as_bool() == .Some(true) {
+                if v.get_view("resolved") is .Some(r) && r.as_str() is .Some(res) {
+                    let ext = if v.get_view("external") is .Some(e) { e.as_bool() ?? false } else { false }
+                    return .Some(Resolved { id: res, external: ext })
+                }
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn run_load_module(mut slot: WorkerSlot, node: str, c: conf.Config, module_id: str) -> Option<LoadedModule> needs { std.sys.Process, std.sys.Fs } {
+    for _ in 0..2 {
+        if !ensure_loaded(mut slot, node, c) { return .None }
+        let id = slot.next_id
+        slot.next_id += 1
+        let out = std.bytes.Bytes.with_capacity(module_id.len() + 128)
+        out.push_str("{\"id\":$id,\"cmd\":\"load\",\"moduleId\":")
+        text.push_quoted(mut out, module_id)
+        out.push_str("}\n")
+        if send_raw(mut slot, node, c.plugin_worker_script, c.root, text.of(move out)) is .Some(line) {
+            let v = (try std.json.Value.parse(line)).ok() ?? { return .None }
+            if v.get_view("ok") is .Some(ok) && ok.as_bool() == .Some(true) && v.get_view("matched") is .Some(m) && m.as_bool() == .Some(true) {
+                if v.get_view("code") is .Some(cd) && cd.as_str() is .Some(code) {
+                    let map_opt: Option<str> = if v.get_view("map") is .Some(mp) && mp.as_str() is .Some(ms) && !ms.is_empty() { .Some(ms) } else { .None }
+                    return .Some(LoadedModule { code, map: map_opt })
+                }
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn run_transform_code(mut slot: WorkerSlot, node: str, c: conf.Config, stage: str, module_id: str, code: str) -> TransformResult needs { std.sys.Process, std.sys.Fs } fails { state.Broken } {
+    for attempt in 0..2 {
+        if !ensure_loaded(mut slot, node, c) {
+            if attempt == 1 {
+                fail state.Broken { message: "Plugin worker failed to start", id: module_id.clone(), frame: "", plugin: "blood-vite:plugin-worker", code: code.clone(), loc: .None }
+            }
+            continue
+        }
+        let id = slot.next_id
+        slot.next_id += 1
+        let out = std.bytes.Bytes.with_capacity(code.len() + module_id.len() + 128)
+        out.push_str("{\"id\":$id,\"cmd\":\"transform\",\"stage\":")
+        text.push_quoted(mut out, stage)
+        out.push_str(",\"moduleId\":")
+        text.push_quoted(mut out, module_id)
+        out.push_str(",\"code\":")
+        text.push_quoted(mut out, code)
+        out.push_str("}\n")
+        if send_raw(mut slot, node, c.plugin_worker_script, c.root, text.of(move out)) is .Some(line) {
+            let v = (try std.json.Value.parse(line)).ok() ?? {
+                fail state.Broken { message: "Invalid JSON from plugin worker", id: module_id.clone(), frame: "", plugin: "blood-vite:plugin-worker", code: code.clone(), loc: .None }
+            }
+            if v.get_view("ok") is .Some(ok) && ok.as_bool() == .Some(true) {
+                let changed = if v.get_view("changed") is .Some(ch) { ch.as_bool() ?? false } else { false }
+                if !changed { return TransformResult { changed: false, code: code.clone(), map: .None } }
+                let new_code = if v.get_view("code") is .Some(cd) { cd.as_str() ?? code.clone() } else { code.clone() }
+                let map_opt: Option<str> = if v.get_view("map") is .Some(mp) && mp.as_str() is .Some(ms) && !ms.is_empty() { .Some(ms) } else { .None }
+                return TransformResult { changed: true, code: new_code, map: map_opt }
+            }
+            let plugin = if v.get_view("plugin") is .Some(p) { p.as_str() ?? "custom-plugin" } else { "custom-plugin" }
+            let msg = if v.get_view("message") is .Some(m) { m.as_str() ?? "Plugin transform failed" } else { "Plugin transform failed" }
+            let line_num = if v.get_view("line") is .Some(l) { l.as_u64() ?? 0 } else { 0 }
+            let col_num = if v.get_view("column") is .Some(cl) { cl.as_u64() ?? 0 } else { 0 }
+            let loc: Option<state.Loc> = if line_num > 0 { .Some(state.Loc { file: url.clean(module_id).to_owned(), line: line_num, column: col_num }) } else { .None }
+            fail state.Broken { message: msg, id: module_id.clone(), frame: "", plugin, code: code.clone(), loc }
+        }
+    }
+    fail state.Broken { message: "Plugin worker exited unexpectedly", id: module_id.clone(), frame: "", plugin: "blood-vite:plugin-worker", code: code.clone(), loc: .None }
+}

@@ -11,7 +11,7 @@ priv fn test_site(root: str, aliases: Vec<conf.Alias> = []) -> state.Site needs 
     write_file(root, "node_modules/vite/package.json", "{\"version\":\"${conf.VERSION}\"}")?
     write_file(root, "node_modules/vite/dist/client/client.mjs", "import \"@vite/env\";\nconst token = __WS_TOKEN__;\n")?
     write_file(root, "node_modules/vite/dist/client/env.mjs", "const defines = __DEFINES__;\n")?
-    let c = conf.load(conf.read_cli([])?, root)?
+    let c = provide { plugins.Off } { conf.load(conf.read_cli([])?, root)? }
     c.aliases = aliases.clone()
     state.Site {
         config: c.clone(), cwd: c.root.clone(), definer: state.definer(c)?

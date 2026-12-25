@@ -467,7 +467,7 @@ priv fn parse_worker_type(source: str, clean: str, id: str, after_url: u64) -> s
 }
 
 /// `vite:worker-import-meta-url`: rewrites `new Worker(new URL('./w.ts', import.meta.url), opts)` and `new SharedWorker(...)`.
-pub fn transform_worker_import_meta_url(site: state.Site, id: str, source: str) -> Option<str> needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+pub fn transform_worker_import_meta_url(site: state.Site, id: str, source: str) -> Option<str> needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
     if !source.contains("import.meta.url") || !source.contains("new URL") || !source.contains("Worker") { return .None }
     let clean = strip_literals(source)
     let edits: Vec<SimpleEdit> = []
@@ -510,7 +510,7 @@ pub fn transform_worker_import_meta_url(site: state.Site, id: str, source: str) 
 }
 
 /// Resolves the target path of a `new URL(u, import.meta.url)` expression.
-priv fn resolve_url_target(site: state.Site, id: str, u: str) -> str needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
+priv fn resolve_url_target(site: state.Site, id: str, u: str) -> str needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
     let dir: str = url.dir(url.clean(id)).to_owned()
     if u.starts_with(".") {
         let resolved = resolve.find(site, u, id, .NewUrl)?
@@ -603,7 +603,7 @@ priv fn asset_dev_url(site: state.Site, file_with_query: str, mut files: Vec<gra
 
 /// `vite:asset-import-meta-url`: rewrites `new URL("./...", import.meta.url)` to dev asset URLs
 /// (or `import.meta.glob` for dynamic template URLs).
-pub fn transform_asset_import_meta_url(site: state.Site, id: str, source: str, mut files: Vec<graph.Stamp>) -> Option<str> needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
+pub fn transform_asset_import_meta_url(site: state.Site, id: str, source: str, mut files: Vec<graph.Stamp>) -> Option<str> needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
     if !source.contains("import.meta.url") || !source.contains("new URL") { return .None }
     if id == "${site.config.client()}/client.mjs" { return .None }
     let clean = strip_literals(source)

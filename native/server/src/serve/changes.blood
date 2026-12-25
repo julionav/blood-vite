@@ -9,7 +9,7 @@ priv const LOOK: u64 = 100
 priv fn short_name(dir: str, file: str) -> str { if url.is_in(dir, file) { url.relative(dir, file) } else { file.clone() } }
 
 /// Says what changes in the project, until the server is over.
-pub fn follow(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+pub fn follow(site: state.Site) needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     let c = site.config
     let roots: Vec<str> = [c.root.clone()]
     if !c.public_dir.is_empty() { roots.push(c.public_dir.clone()) }
@@ -46,7 +46,7 @@ pub fn follow(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, s
 priv fn is_behind(file: str) -> bool needs { state.State, std.sys.Fs } { stamp_of(file) is .Some(s) && state.State.is_behind(s) }
 
 /// Starts the server again with new options. `false` when they are broken: then everything stays as it was.
-priv fn again(site: state.Site, file: str) -> bool needs { state.State, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+priv fn again(site: state.Site, file: str) -> bool needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     let t = site.term
     say_once(t, "${t.green("${url.relative(site.cwd, file)} changed, restarting server...")}")
     let next = conf.load(site.cli, site.cwd) catch { conf.Decline { why, broken, .. } => {

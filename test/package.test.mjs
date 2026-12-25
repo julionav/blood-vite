@@ -151,7 +151,7 @@ async function bothSides(dir, { direct = true, react = true, ...how } = {}) {
     }
     assert.doesNotMatch(native.output, /\[blood-vite\]/);
   } else assert.deepEqual([native.engine, native.process], ["node", "node"]);
-  const other = await serve(dir, { config: react ? FILES["vite.config.ts"] : '\nconst own = { name: "own", transform() {} };\nexport default { plugins: [own] };\n', ...how });
+  const other = await serve(dir, { config: react ? FILES["vite.config.ts"] : '\nconst own = { name: "own", configureServer() {} };\nexport default { plugins: [own] };\n', ...how });
   assert.deepEqual([other.engine, other.process], ["node", "node"], other.output);
   if (hasNative) assert.match(other.output, /\[blood-vite\] Node takes over: the native engine does not have .* in vite\.config\.ts[:.]/);
   assert.match(other.main, /jsxDEV/);
@@ -206,6 +206,27 @@ if (hasNative) {
     } finally {
       for (const folder of folders) fs.chmodSync(folder, 0o755);
     }
+  });
+  await check("concurrent first-run launches settle atomically without stalling or leaving .new-* orphans", async () => {
+    const dir = await fresh("npm-concurrent-settle");
+    const installed = path.join(dir, "node_modules/vite");
+    // Plant a dead-PID orphan to verify cleanup too.
+    fs.writeFileSync(path.join(installed, "bin/.new-999999"), "orphan");
+    const cmd = path.join(dir, "node_modules/.bin/vite");
+    const t0 = Date.now();
+    const runs = await Promise.all(
+      Array.from({ length: 4 }, () => run(cmd, ["--version"], { cwd: dir })),
+    );
+    const elapsed = Date.now() - t0;
+    for (const r of runs) {
+      assert.equal(r.code, 0, r.output);
+      assert.match(r.output, /blood-vite/);
+    }
+    assert.ok(elapsed < 30_000, `concurrent settle took ${elapsed}ms`);
+    assert.equal(isNativeCommand(installed), true);
+    const binEntries = fs.readdirSync(path.join(installed, "bin"));
+    assert.deepEqual(binEntries.filter((n) => n.startsWith(".new-")), [], `orphan files: ${binEntries}`);
+    assert.equal(fs.existsSync(path.join(installed, "blood/settle.lock")), false);
   });
 }
 await check("BLOOD_VITE_ENGINE=node, and Vite's own bin/vite.js, are the Node engine", async () => {

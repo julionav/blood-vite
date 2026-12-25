@@ -252,7 +252,8 @@ priv fn options_of(c: conf.Config, require: bool) -> str {
     } else {
         "[\"module\",\"browser\",\"development|production\"]"
     }
-    "{\"resolveOptions\":{\"asSrc\":false,\"root\":${text.quote(c.root)},\"scan\":true,\"isRequire\":$require,\"mainFields\":$main_fields,\"conditions\":$conditions,\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+    let dedupe = std.json.encode<Vec<str>>(resolve.dedupe_list(c))
+    "{\"resolveOptions\":{\"asSrc\":false,\"root\":${text.quote(c.root)},\"scan\":true,\"isRequire\":$require,\"mainFields\":$main_fields,\"conditions\":$conditions,\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"dedupe\":$dedupe,\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
 }
 
 /// Where the bundles go in the end: `getDepsCacheDir`

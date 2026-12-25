@@ -17,6 +17,9 @@ priv struct Attr {
     /// Where the value is, without its quotes
     from: u64
     to: u64
+    /// Span of the entire attribute (`name` through end of value) for removing `vite-ignore`
+    attr_from: u64
+    attr_to: u64
     has_value: bool
 }
 
@@ -85,7 +88,7 @@ priv fn read_tag(s: str, start: u64, mut attrs: Vec<Attr>) -> u64 fails { state.
         }
         let name = text.lower(s[from..at])
         if name.is_empty() { fail odd("an attribute without a name") }
-        let attr = Attr { name, value: "", from: at, to: at, has_value: false }
+        let attr = Attr { name, value: "", from: at, to: at, attr_from: from, attr_to: at, has_value: false }
         let next = at
         while next < s.len() && text.space_at(s, next) > 0 { next += 1 }
         if next < s.len() && s.byte(next) == '=' {
@@ -110,6 +113,7 @@ priv fn read_tag(s: str, start: u64, mut attrs: Vec<Attr>) -> u64 fails { state.
                 }
                 attr.to = at
             }
+            attr.attr_to = at
             attr.value = s[attr.from..attr.to].clone()
         }
         // The first one counts.
@@ -174,8 +178,11 @@ priv fn request_url(u: str, base: str, document: str) -> Option<str> {
 }
 
 /// `path` is the URL of the page in the project, `original` what the browser asked for.
-pub fn transform(site: state.Site, path: str, original: str, file: str, given: str) -> Page needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
-    let s = put_env(site, given, file)
+pub fn transform(site: state.Site, path: str, original: str, file: str, given: str) -> Page needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
+    let pre_html = if site.config.has_plugin_html_pre {
+        plugins.Worker.transform_html(site.config, "pre", given, path, file, original)?
+    } else { given.clone() }
+    let s = put_env(site, pre_html, file)
     let edits: Vec<Edit> = []
     let warm: Vec<str> = []
     let inline: Vec<str> = []
@@ -214,7 +221,7 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
         let attrs: Vec<Attr> = []
         at = read_tag(s, at, mut attrs)?
         if is_end { continue }
-        if attr_of(attrs, "vite-ignore").is_some() { fail odd("`vite-ignore`") }
+        let vite_ignore = attr_of(attrs, "vite-ignore")
         if attr_of(attrs, "style") is .Some(i) && (attrs[i].value.contains("url(") || attrs[i].value.contains("image-set(")) {
             let style_files: Vec<graph.Stamp> = []
             let css_id = "$file?html-proxy&inline-css&index=$index.css"
@@ -258,6 +265,10 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
                 continue
             }
             if tag != "script" { continue }
+            if vite_ignore is .Some(vi) {
+                edits.push(Edit { from: attrs[vi].attr_from, to: attrs[vi].attr_to, with: "" })
+                continue
+            }
             // `<!--` changes where a script ends.
             if content.contains("<!--") { fail odd("`<!--` in a script") }
             let kind = if attr_of(attrs, "type") is .Some(i) { attrs[i].value.clone() } else { "" }
@@ -282,6 +293,11 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
             continue
         }
         if tag == "template" || tag == "select" || tag == "math" { if tag != "template" { fail odd("`<$tag>`") } }
+        let has_asset_attrs = !url_attrs(tag).is_empty() || tag == "img" || tag == "source" || tag == "link"
+        if has_asset_attrs && vite_ignore is .Some(vi) {
+            edits.push(Edit { from: attrs[vi].attr_from, to: attrs[vi].attr_to, with: "" })
+            continue
+        }
         for key in ["srcset", "imagesrcset"] {
             if attr_of(attrs, key) is .Some(i) && ((key == "srcset" && (tag == "img" || tag == "source")) || (key == "imagesrcset" && tag == "link")) {
                 site.visit_srcset(attrs[i], path, original, fallback, mut edits, mut warm)?
@@ -293,6 +309,16 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
                 let kind = if tag == "link" { link_kind(attrs) } else { "" }
                 site.visit(attrs[i], path, original, fallback, kind, mut edits, mut warm)?
             }
+        }
+    }
+    // Sort edits by `from` in case `vite-ignore` appeared before a `style` attribute on the same tag.
+    for i in 1..edits.len() {
+        let j = i
+        while j > 0 && edits[j - 1].from > edits[j].from {
+            let tmp = edits[j - 1].clone()
+            edits[j - 1] = edits[j].clone()
+            edits[j] = tmp
+            j -= 1
         }
     }
     let out = std.bytes.Bytes.with_capacity(s.len() + 128)
@@ -309,6 +335,9 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
     if !site.config.preact.is_empty() {
         let pre = if site.config.base == "/" { preact.preamble() } else { url.replace_first(preact.preamble(), "\"${preact.RUNTIME}\"", "\"${resolve.browser_url(site.config, preact.RUNTIME)}\"") }
         page = put_script(page, "<script type=\"module\">$pre</script>")
+    }
+    if site.config.has_plugin_html_post {
+        page = plugins.Worker.transform_html(site.config, "post", page, path, file, original)?
     }
     page = move_importmap(page)
     Page { html: page, warm, inline }
@@ -365,7 +394,7 @@ priv fn find_first_module_or_preload(s: str, low: str) -> Option<u64> {
 }
 
 /// Processes comma-separated `srcset` / `imagesrcset` URLs.
-priv fn state.Site.visit_srcset(site: state.Site, a: Attr, path: str, original: str, fallback: bool, mut edits: Vec<Edit>, mut warm: Vec<str>) needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
+priv fn state.Site.visit_srcset(site: state.Site, a: Attr, path: str, original: str, fallback: bool, mut edits: Vec<Edit>, mut warm: Vec<str>) needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
     if a.value.is_empty() { return }
     let parts = a.value.split(",")
     let changed = false
@@ -378,7 +407,7 @@ priv fn state.Site.visit_srcset(site: state.Site, a: Attr, path: str, original: 
         let u: str = trimmed[0..ws].clone()
         let desc: str = trimmed[ws..].clone()
         let sub_edits: Vec<Edit> = []
-        let sub_attr = Attr { name: "src", value: u.clone(), from: 0, to: u.len(), has_value: true }
+        let sub_attr = Attr { name: "src", value: u.clone(), from: 0, to: u.len(), attr_from: 0, attr_to: u.len(), has_value: true }
         site.visit(sub_attr, path, original, fallback, "", mut sub_edits, mut warm)?
         if !sub_edits.is_empty() {
             changed = true
@@ -416,7 +445,7 @@ priv fn link_kind(attrs: Vec<Attr>) -> str {
 }
 
 /// `processNodeUrl`
-priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fallback: bool, kind: str, mut edits: Vec<Edit>, mut warm: Vec<str>) needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
+priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fallback: bool, kind: str, mut edits: Vec<Edit>, mut warm: Vec<str>) needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
     if a.value.is_empty() { return }
     let u = a.value.clone()
     let has_entity = u.contains("&")

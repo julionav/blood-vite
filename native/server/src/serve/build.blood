@@ -259,7 +259,7 @@ priv fn dependency(id: str, file: str, waited: bool) -> Dependency needs { state
 
 /// `asked` is the URL, `id` what it was resolved to. `for_page` when a page asks, and not Vite itself.
 /// `waited` when it waited for a bundle: then it gets what is in there, whatever version it asked for.
-priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     if for_page && !id.starts_with("\0") { check_id(site, id)? }
     let file = url.clean(id).to_owned()
     let files: Vec<graph.Stamp> = []
@@ -345,10 +345,18 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         mapped = .Empty
         is_wasm_mod = true
     } else {
-        if !may_load(site, file) { fail not_there(site, asked, id) }
-        let l = load(file) ?? { fail not_there(site, asked, id) }
-        source = text_of(l.bytes)
-        files.push(l.stamp)
+        let custom_loaded: Option<plugins.LoadedModule> = if site.config.has_plugin_load {
+            plugins.Worker.load_module(site.config, id)
+        } else { .None }
+        if custom_loaded is .Some(lm) {
+            source = lm.code
+            if lm.map is .Some(m) { mapped = .Json(m) }
+        } else {
+            if !may_load(site, file) { fail not_there(site, asked, id) }
+            let l = load(file) ?? { fail not_there(site, asked, id) }
+            source = text_of(l.bytes)
+            files.push(l.stamp)
+        }
     }
 
     let special = !is_code && (url.has_word(id, "raw") || url.has_word(id, "url"))
@@ -397,6 +405,19 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         }
     }
     let original = source.clone()
+    let can_plugin_transform = is_code && !is_dep && !is_wasm_mod && !id.starts_with("\0") && !url.is_in(site.config.client(), file)
+    if can_plugin_transform && site.config.has_plugin_transform_pre {
+        let tr = plugins.Worker.transform_code(site.config, "pre", id, source)?
+        if tr.changed {
+            source = tr.code
+            if tr.map is .Some(tm) && !(mapped is .Empty) {
+                mapped = match mapped {
+                    .Json(before) => .Json(maps.combine(tm, before) catch { std.json.Bad { .. } => tm.clone() })
+                    _ => .Json(tm)
+                }
+            }
+        }
+    }
     let vue_lang: Option<tools.Lang> = .None
     let is_vue_main = false
     if is_code && !is_dep && !is_wasm_mod && !site.config.vue.is_empty() && file.ends_with(".vue") && !url.has(id, "vue") {
@@ -474,6 +495,19 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         if !is_vue_main && !is_worker && react.is_for(site.config, id) && react.has_jsx(id, source) { react_wrap = react.needs_wrap(source) }
         if !is_vue_main && !is_worker && preact.is_for(site.config, id) { preact_wrap = preact.needs_wrap(source) }
     }
+    if can_plugin_transform && site.config.has_plugin_transform_normal {
+        let tr = plugins.Worker.transform_code(site.config, "normal", id, source)?
+        if tr.changed {
+            source = tr.code
+            got = .None
+            if tr.map is .Some(tm) && !(mapped is .Empty) {
+                mapped = match mapped {
+                    .Json(before) => .Json(maps.combine(tm, before) catch { std.json.Bad { .. } => tm.clone() })
+                    _ => .Json(tm)
+                }
+            }
+        }
+    }
     if is_code && !is_dep && !is_wasm_mod && !site.config.svelte.is_empty() && svelte.is_module(id) {
         let compiled = svelte.compile_rune_module(site, file, source) catch {
             state.Broken { message, id: bid, frame, plugin, code: bcode, loc } => {
@@ -527,6 +561,19 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
             let glob_rules: Vec<js.GlobRule> = []
             if js.transform_import_meta_glob(site, id, source, mut glob_rules)? is .Some(next) { source = next; got = .None }
             state.State.set_globs(id, glob_rules)
+        }
+        if can_plugin_transform && site.config.has_plugin_transform_post {
+            let tr = plugins.Worker.transform_code(site.config, "post", id, source)?
+            if tr.changed {
+                source = tr.code
+                got = .None
+                if tr.map is .Some(tm) && !(mapped is .Empty) {
+                    mapped = match mapped {
+                        .Json(before) => .Json(maps.combine(tm, before) catch { std.json.Bad { .. } => tm.clone() })
+                        _ => .Json(tm)
+                    }
+                }
+            }
         }
     }
     let code = source.clone()

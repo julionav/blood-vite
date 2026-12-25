@@ -1,6 +1,13 @@
 /// Finding the module that is meant, by the plugin of rolldown that Vite uses too.
 namespace resolve
 
+/// Effective `resolve.dedupe` list (user config plus `"vue"` when `@vitejs/plugin-vue` is active).
+pub fn dedupe_list(c: conf.Config) -> Vec<str> {
+    let out = c.dedupe.clone()
+    if !c.vue.is_empty() && !out.contains("vue") { out.push("vue") }
+    out
+}
+
 /// Options for `tools.Resolver`: those of Vite's client environment.
 pub fn options(c: conf.Config) -> str {
     let root = text.quote(c.root)
@@ -17,7 +24,8 @@ pub fn options(c: conf.Config) -> str {
     } else {
         "[\"module\",\"browser\",\"development|production\"]"
     }
-    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":$main_fields,\"conditions\":$conditions,\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false,\"tsconfigPaths\":$tsconfig_paths},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+    let dedupe = std.json.encode<Vec<str>>(dedupe_list(c))
+    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":$main_fields,\"conditions\":$conditions,\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false,\"tsconfigPaths\":$tsconfig_paths},\"dedupe\":$dedupe,\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
 }
 
 /// What an alias makes of `spec`, or nothing when none is for it.
@@ -74,11 +82,17 @@ pub const HELPERS: str = "@oxc-project/runtime/helpers/"
 pub fn helper(spec: str) -> str { "the helpers of oxc for decorators and other new syntax (`${spec[HELPERS.len()..]}`)" }
 
 /// The id of what `spec` means in `importer`, or nothing when it is not there.
-pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
+pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
     let c = site.config
     if spec == js.DYNAMIC_IMPORT_HELPER_ID || spec == js.WASM_HELPER_ID { return .Some(spec.clone()) }
     if js.resolve_oxc_helper(spec, importer) is .Some(vid) { return .Some(vid) }
     if spec.starts_with(HELPERS) { fail state.Unsupported { why: helper(spec) } }
+    if c.has_plugin_resolve_id && !spec.starts_with("\0") && spec != "@vite/client" && spec != "@vite/env" {
+        if plugins.Worker.resolve_id(c, spec, importer) is .Some(res) {
+            if res.external { fail state.Unsupported { why: "the external import `$spec`" } }
+            return .Some(res.id)
+        }
+    }
     if !c.react.is_empty() {
         if spec == react.RUNTIME { return .Some(spec.clone()) }
         if spec == react.PREAMBLE || spec == "\0${react.PREAMBLE}" { return .Some("\0${react.PREAMBLE}") }

@@ -16,7 +16,7 @@ priv fn watch_outside(site: state.Site, file: str) needs { state.State } {
 }
 
 /// `transformRequest`: the module of a URL, built when it is not or when its files are different.
-priv fn module(site: state.Site, asked: str, from: Option<From>, waited: bool) -> Got needs { tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+priv fn module(site: state.Site, asked: str, from: Option<From>, waited: bool) -> Got needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     let page = "${site.config.root}/index.html"
     loop {
         let job = if from is .Some(f) { state.Job.Http { conn: f.conn, request: f.request.clone() } } else { state.Job.Warm(asked.clone()) }
@@ -77,7 +77,7 @@ priv fn module(site: state.Site, asked: str, from: Option<From>, waited: bool) -
 }
 
 /// A module that the page will ask for: `warmupRequest`
-priv fn warm(site: state.Site, asked: str, waited: bool) needs { tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+priv fn warm(site: state.Site, asked: str, waited: bool) needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let t = site.term
     try { let _ = module(site, asked, .None, waited)? } catch {
         // The page asks for it, or it is not needed.
@@ -112,7 +112,7 @@ priv fn moving(r: http.Request) -> http.Answer {
 }
 
 /// Does everything that there is to do, until the server ends.
-pub fn work(site: state.Site) needs { tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+pub fn work(site: state.Site) needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } {
     while state.State.next() is .Some(job) {
         match move job {
             .Http { conn, request } => {
@@ -189,7 +189,7 @@ priv fn strip_base(u: str, raw_base: str, with_slash: str) -> str {
 }
 
 /// The answer to a request, or nothing when it is parked.
-priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answer> needs { tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { state.Unsupported } {
+priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answer> needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { state.Unsupported } {
     let c = site.config
     if r.target.contains("#") { return .Some(http.Answer { status: 400, length: .Chunked }) }
     let vary: Vec<http.Header> = []
@@ -318,7 +318,7 @@ priv enum Step {
 }
 
 /// `transformMiddleware`
-priv fn transformed(site: state.Site, conn: u64, r: http.Request, target: str, vary: Vec<http.Header>, dest: str) -> Step needs { tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
+priv fn transformed(site: state.Site, conn: u64, r: http.Request, target: str, vary: Vec<http.Header>, dest: str) -> Step needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
     let t = site.term
     let raw = url.without_timestamp(target)
     let u = url.decode(raw) catch {
@@ -349,7 +349,7 @@ priv fn transformed(site: state.Site, conn: u64, r: http.Request, target: str, v
         }
     }
     warn_public(site, u)
-    let is_virtual = (!site.config.tanstack_start.is_empty() || !site.config.vue.is_empty()) && u.starts_with("/@id/")
+    let is_virtual = (!site.config.tanstack_start.is_empty() || !site.config.vue.is_empty() || site.config.has_plugin_resolve_id || site.config.has_plugin_load) && u.starts_with("/@id/")
     if !(dest == "script" || is_virtual || url.is_js(u) || url.is_import(u) || url.is_css(u) || url.is_html_proxy(u)) { return .Next }
     if url.is_import(u) { u = url.without(u, "import") }
     u = url.unwrap_id(u)
@@ -466,7 +466,7 @@ priv fn page_of(site: state.Site, r: http.Request, target: str) -> str needs { s
 }
 
 /// `indexHtmlMiddleware`
-priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: str) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Denied, state.Unsupported } {
+priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: str) -> Option<http.Answer> needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Denied, state.Unsupported } {
     let name = url.decode_component(path) catch { url.Bad { .. } => return .None }
     if name.contains("\0") { return .None }
     let full = if name.starts_with("/@fs/") { url.normalize(name[4..].clone()) } else { url.normalize("${site.config.root}/$name") }

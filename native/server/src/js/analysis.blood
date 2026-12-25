@@ -102,7 +102,7 @@ priv fn enter_resolved(site: state.Site, id: str, found: str) -> Target needs { 
     Target { browser: resolve.browser_url(site.config, module), module, own: entered.url, id: found.clone() }
 }
 
-priv fn target(site: state.Site, id: str, source: str, spec: str, at: u64) -> Target needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+priv fn target(site: state.Site, id: str, source: str, spec: str, at: u64) -> Target needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
     let client_url = resolve.browser_url(site.config, "/@vite/client")
     if spec == "/@vite/client" || spec == client_url { return Target { browser: client_url, module: "", own: "", id: "" } }
     if is_outside(spec, site) { return Target { browser: spec.clone(), module: "", own: "", id: "" } }
@@ -244,7 +244,7 @@ priv fn quoted_at(i: tools.Import) -> (u64, u64) {
 
 /// `source` is the code that `records` was read from. `react_wrap` / `preact_wrap`, when present,
 /// append the Refresh / Prefresh wrapper directly using the already-parsed `records` without requiring a re-parse.
-pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records, react_wrap: Option<bool> = .None, preact_wrap: Option<preact.Wrap> = .None) -> Analysed needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records, react_wrap: Option<bool> = .None, preact_wrap: Option<preact.Wrap> = .None) -> Analysed needs { plugins.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
     let imported: Vec<str> = []
     let accepted: Vec<str> = []
     let warm: Vec<str> = []

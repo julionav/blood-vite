@@ -101,7 +101,7 @@ priv fn run_proxy_server(config_js: str, total_requests: u64) -> (u16, std.os.Fd
     errdefer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     let port = std.sys.Net.local_port(listener)?
-    let cfg = conf.load(conf.read_cli([])?, root)?
+    let cfg = provide { plugins.Off } { conf.load(conf.read_cli([])?, root)? }
     let site = state.Site {
         config: cfg.clone(), cwd: cfg.root.clone(), definer: state.definer(cfg)?
         transformer: tools.Transformer.new("{\"cwd\":${text.quote(cfg.root)},\"jsx\":{\"development\":true}}")?
@@ -178,7 +178,7 @@ export default {
         defer { let _ = std.sync.Mutex.into_inner(move queue) }
         let hits: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
         defer { let _ = std.sync.Mutex.into_inner(move hits) }
-        provide { state.Live(move waker), tailwind.Off, solid.Off, vue.Off, svelte.Off, tanstack.SsrOff } {
+        provide { state.Live(move waker), plugins.Off, tailwind.Off, solid.Off, vue.Off, svelte.Off, tanstack.SsrOff } {
             let results: Vec<str> = []
             let evil_hits: u64 = 99
             scope {
@@ -296,7 +296,7 @@ export default {
         defer { let _ = std.sync.Mutex.into_inner(move queue) }
         let hits: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
         defer { let _ = std.sync.Mutex.into_inner(move hits) }
-        provide { state.Live(move waker), tailwind.Off, solid.Off, vue.Off, svelte.Off, tanstack.SsrOff } {
+        provide { state.Live(move waker), plugins.Off, tailwind.Off, solid.Off, vue.Off, svelte.Off, tanstack.SsrOff } {
             let evil_ws_resp: str = ""
             let evil_hits: u64 = 99
             let echoed_payload: str = ""

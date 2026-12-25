@@ -300,6 +300,20 @@ pub fn aliases_hash(c: conf.Config) -> str {
     text.hash(text.of(move out), 16)
 }
 
+/// Computes an on-disk stamp for `path`, reusing `prev`'s SHA-256 hash when `(len, mtime_ns)` is unchanged.
+priv fn stamp_file_reusing(path: str, prev: Map<str, FileStamp>) -> FileStamp needs { std.sys.Fs } {
+    let os = std.path.OsPath.from_str(path)
+    if (try std.sys.Fs.stat_follow_os(os)).ok() is .Some(s) && s.kind == .File {
+        if prev.lookup(path) is .Some(old) && old.exists && old.len == s.len && old.mtime_ns == s.modified.ns && !old.hash.is_empty() {
+            return old.clone()
+        }
+        let bytes = (try std.sys.Fs.read(path)).ok() ?? []
+        let h = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+        return FileStamp { path: path.clone(), exists: true, len: s.len, mtime_ns: s.modified.ns, hash: h }
+    }
+    FileStamp { path: path.clone(), exists: false, len: 0, mtime_ns: 0, hash: "" }
+}
+
 /// Computes an on-disk stamp for `path` (recording missing files as `exists: false`).
 pub fn stamp_file(path: str) -> FileStamp needs { std.sys.Fs } {
     let os = std.path.OsPath.from_str(path)
@@ -477,9 +491,18 @@ pub fn save_cache(
     for f in scanned_files { if seen.insert(f.clone()) { all_files.push(f.clone()) } }
     for imp in implicit_inputs(c) { if seen.insert(imp.clone()) { all_files.push(imp.clone()) } }
 
+    let dir = cache_dir(c)
+    let key = cache_key(c.root, sheet)
+    let prev: Map<str, FileStamp> = Map.new()
+    if (try std.sys.Fs.read_text("$dir/$key.meta.json")).ok() is .Some(prev_text) {
+        if (try std.json.decode<CacheMeta>(prev_text)).ok() is .Some(prev_meta) {
+            for f in prev_meta.files { prev.insert(f.path.clone(), f.clone()) }
+        }
+    }
+
     let stamps: Vec<FileStamp> = []
     for p in all_files {
-        let st = stamp_file(p)
+        let st = stamp_file_reusing(p, prev)
         if st.exists && st.mtime_ns >= compile_start_ns {
             // Input changed at or after compile start — do not cache potentially stale output.
             return false
@@ -498,9 +521,7 @@ pub fn save_cache(
         }
     }
 
-    let dir = cache_dir(c)
     if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
-    let key = cache_key(c.root, sheet)
     let meta = CacheMeta {
         version: CACHE_VERSION
         sheet: sheet.clone()

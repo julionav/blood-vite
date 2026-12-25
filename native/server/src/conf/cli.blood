@@ -34,6 +34,8 @@ pub struct Decline {
     quiet: bool = false
     /// The error in the file, when it is broken and nobody can read it
     broken: str = ""
+    /// True when static config analysis hit dynamic JS or a custom plugin that Tier 2 (`plugin-worker.mjs`) may support.
+    try_worker: bool = false
 }
 
 priv fn is_value(args: Vec<str>, i: u64) -> bool { i < args.len() && (!args[i].starts_with("-") || args[i] == "-") }

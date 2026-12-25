@@ -16,7 +16,7 @@ priv fn site_of(c: conf.Config) -> state.Site needs { tools.Native } fails { too
 priv struct Ask { target: str, dest: str = "", accept: str = "*/*", host: str = "", more: Vec<http.Header> = [], method: str = "GET" }
 
 /// Status and body, without the source map; or what it is refused for.
-priv fn one(site: state.Site, a: Ask) -> str needs { tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+priv fn one(site: state.Site, a: Ask) -> str needs { plugins.Worker, tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } {
     let headers: Vec<http.Header> = [http.Header { name: "host", value: if a.host.is_empty() { "localhost:5173" } else { a.host.clone() } }]
     for h in a.more { headers.push(h.clone()) }
     headers.push(http.Header { name: "accept", value: a.accept.clone() })
@@ -38,11 +38,11 @@ priv fn answers(files: Vec<(str, str)>, asks: Vec<Ask>) -> Vec<str> needs { tool
     write(root, "node_modules/vite/dist/client/client.mjs", "import \"@vite/env\";\nconst token = __WS_TOKEN__;\n")?
     write(root, "node_modules/vite/dist/client/env.mjs", "const defines = __DEFINES__;\n")?
     for (name, content) in files { write(root, name, content)? }
-    let site = site_of(conf.load(conf.read_cli([])?, root)?)?
+    let site = site_of(provide { plugins.Off } { conf.load(conf.read_cli([])?, root)? })?
     let poller = std.sys.Poll.open()?
     let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
     let out: Vec<str> = []
-    provide { state.Live(move waker), tailwind.Off, solid.Off, vue.Off, svelte.Off, tanstack.SsrOff } {
+    provide { state.Live(move waker), plugins.Off, tailwind.Off, solid.Off, vue.Off, svelte.Off, tanstack.SsrOff } {
         state.State.put_public("/icon.svg", true)
         for a in asks { out.push(one(site, a).replace(root, "/root")) }
     }
@@ -50,7 +50,7 @@ priv fn answers(files: Vec<(str, str)>, asks: Vec<Ask>) -> Vec<str> needs { tool
 }
 
 test "a page, its modules and its styles" {
-    provide { std.sys.Host, tools.Native } {
+    provide { std.sys.Host, tools.Native, plugins.Off } {
         let got = answers([
             ("index.html", "<html><head></head><body><script type=\"module\" src=\"/src/main.ts\"></script></body></html>")
             ("src/main.ts", "import './a.css'\nimport { b } from './b'\nconst n: number = b\nconsole.log(n)\n")
@@ -78,7 +78,7 @@ test "a page, its modules and its styles" {
 }
 
 test "what is outside or secret is not given" {
-    provide { std.sys.Host, tools.Native } {
+    provide { std.sys.Host, tools.Native, plugins.Off } {
         let got = answers([("index.html", "<p>x</p>"), (".env", "SECRET=1"), ("key.pem", "secret"), ("src/a.ts", "export default 1\n")], [
             Ask { target: "/.env" }
             Ask { target: "/key.pem" }
@@ -103,7 +103,7 @@ test "what is outside or secret is not given" {
 }
 
 test "other hosts are turned away, other origins get no permission" {
-    provide { std.sys.Host, tools.Native } {
+    provide { std.sys.Host, tools.Native, plugins.Off } {
         let got = answers([("index.html", "<p>x</p>"), ("src/a.ts", "export default 1\n")], [
             Ask { target: "/src/a.ts", host: "evil.example" }
             Ask { target: "/src/a.ts", host: "app.localhost:5173" }
@@ -127,7 +127,7 @@ test "other hosts are turned away, other origins get no permission" {
 }
 
 test "what is not built here is refused, never served" {
-    provide { std.sys.Host, tools.Native } {
+    provide { std.sys.Host, tools.Native, plugins.Off } {
         let got = answers([
             ("index.html", "<p>x</p>"), ("a.less", "@x: 1;"), ("s.scss", "$$c: red; .s { color: $$c; }"), ("b.module.css", ".a { color: red }"), ("c.css", "@import './d.css';\n.c { color: green }"), ("d.css", ".d { color: blue }\n")
             ("e.ts", "const m = import.meta.glob('./*.css')\n"), ("f.ts", "new Worker(new URL('./w.ts', import.meta.url))\n"), ("w.ts", ""), ("g.vue", "<template/>")
@@ -152,7 +152,7 @@ test "what is not built here is refused, never served" {
 }
 
 test "json modules are served natively with raw, url, fetch, and 500 overlay on malformed JSON" {
-    provide { std.sys.Host, tools.Native } {
+    provide { std.sys.Host, tools.Native, plugins.Off } {
         let got = answers([
             ("index.html", "<p>x</p>")
             ("src/data.json", "{ \"hello\": \"world\", \"default\": 1 }")
@@ -179,7 +179,7 @@ test "a page has to show who it is before it may talk to the server" {
     assert is_key("dGhlIHNhbXBsZSBub25jZQ==")
     assert !is_key("dGhlIHNhbXBsZSBub25jZQ")
     assert !is_key("dGhlIHNhbXBsZSBub25j_Q==")
-    provide { std.sys.Host, tools.Native } {
+    provide { std.sys.Host, tools.Native, plugins.Off } {
         let dir = std.r#test.TempDir.with_prefix("blood-vite")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = std.sys.Fs.resolve(dir.path())?

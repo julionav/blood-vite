@@ -85,7 +85,7 @@ jobs:
           - { name: "Native, transform and plugin-react", run: "node test/transform/run.mjs --native && node test/react.test.mjs" }
           - { name: "Native, whole projects and the handover", run: "node test/projects.test.mjs && node native/fixtures/handover.mjs" }
           - { name: "Native, frameworks (Preact, Solid, Vue, Svelte)", run: "node test/preact.test.mjs && node test/solid.test.mjs && node test/vue.test.mjs && node test/svelte.test.mjs" }
-          - { name: "Native, Sass, Tailwind, build/preview, and TanStack Start", run: "node test/sass.test.mjs && node test/tailwind.test.mjs && node test/build-preview.test.mjs && node test/tanstack/oracle.mjs" }
+          - { name: "Native, Sass, Tailwind, build/preview, plugins, and TanStack Start", run: "node test/sass.test.mjs && node test/tailwind.test.mjs && node test/build-preview.test.mjs && node test/plugins.test.mjs && node test/tanstack/oracle.mjs" }
           - { name: "Templates", run: "node test/templates/run.mjs" }
           - { name: "Package", run: "node test/package.test.mjs" }
     runs-on: ${{ matrix.os }}
