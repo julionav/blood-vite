@@ -53,8 +53,8 @@ test "svelte disk cache hits when unchanged and invalidates on edits, svelte.con
         let _ = try std.sys.Fs.remove("$root/svelte.config.js")
         assert load_cache(c, comp, src1, false).is_some()
 
-        // Updating svelte/package.json invalidates the cache.
-        let _ = try std.sys.Fs.write("$root/node_modules/svelte/package.json", std.bytes.of_str("{\"name\":\"svelte\",\"version\":\"5.63.0\"}\n"))
+        // Updating svelte/package.json invalidates the cache (different length avoids coarse-mtime same-tick ties on Linux).
+        let _ = try std.sys.Fs.write("$root/node_modules/svelte/package.json", std.bytes.of_str("{\"name\":\"svelte\",\"version\":\"5.63.10\"}\n"))
         assert load_cache(c, comp, src1, false).is_none()
     }
 }

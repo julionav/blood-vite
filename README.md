@@ -25,7 +25,7 @@ Put it in the place of `vite` in `package.json`, so that plugins that import `vi
 ```json
 {
   "devDependencies": {
-    "vite": "npm:blood-vite@8.4.501"
+    "vite": "npm:blood-vite@8.4.502"
   }
 }
 ```
@@ -34,15 +34,15 @@ A package that depends on Vite itself, as Astro and Nuxt do, may still get the r
 
 | | |
 |---|---|
-| npm, Bun | `"overrides": { "vite": "npm:blood-vite@8.4.501" }` in `package.json` |
-| Yarn | `"resolutions": { "vite": "npm:blood-vite@8.4.501" }` in `package.json` |
-| pnpm | `overrides:` with `vite: npm:blood-vite@8.4.501` below it, in `pnpm-workspace.yaml` |
+| npm, Bun | `"overrides": { "vite": "npm:blood-vite@8.4.502" }` in `package.json` |
+| Yarn | `"resolutions": { "vite": "npm:blood-vite@8.4.502" }` in `package.json` |
+| pnpm | `overrides:` with `vite: npm:blood-vite@8.4.502` below it, in `pnpm-workspace.yaml` |
 
 blood-vite looks for a real Vite a second after it is loaded, and names the packages that get one. When nothing loads blood-vite it cannot tell you: `npm ls vite`, `pnpm why vite` or `yarn why vite` do.
 
 pnpm names the folder `blood-vite` and not `vite`, which a few tools look for: Vitest then shows two frames of Vite in some traces, and Angular's `--live-reload=false` still opens a WebSocket. `nodeLinker: hoisted` in `pnpm-workspace.yaml` gives it the usual name.
 
-Config, plugins and all commands (`vite`, `vite build`, `vite preview`, `vite optimize`) stay the same. Set `BLOOD_VITE_ENGINE=node` to bypass the native dev server. To try it on a folder without installing it: `npx blood-vite@8.4.501`.
+Config, plugins and all commands (`vite`, `vite build`, `vite preview`, `vite optimize`) stay the same. Set `BLOOD_VITE_ENGINE=node` to bypass the native dev server. To try it on a folder without installing it: `npx blood-vite@8.4.502`.
 
 It needs the Node versions Vite 8.4.5 needs (20.19+ or 22.12+) for Node handover and worker-assisted features (Tailwind CSS v4, Solid/Vue/Svelte cold compiles & edits, TanStack Start SSR/RPC worker). The version number is Vite's with two digits added, so 8.4.501 is the first build of 8.4.5, and it fits the peer range of plugins made for Vite 8. The `version` that plugins see is `8.4.5`.
 

@@ -52,8 +52,6 @@ jobs:
         run: node test/unit.mjs
       - name: The scripts that keep and release that source
         run: node test/scripts.test.mjs
-      - name: TanStack Start Blood route-tree parity
-        run: node test/tanstack/routes-parity.mjs
       - name: blood-vite-worker in workerd
         run: |
           npm install --prefix "$RUNNER_TEMP/workerd" --no-audit --no-fund workerd

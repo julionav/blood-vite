@@ -70,14 +70,14 @@ test "disk cache hits when unchanged and invalidates on SFC edits, type deps, an
         assert save_cache(c, sfc, reply, future_ns + 60000000000)
         assert load_cache(c, sfc).is_some()
 
-        // Editing an imported type dep invalidates the cache.
-        let _ = try std.sys.Fs.write(types_file, std.bytes.of_str("export interface Props { msg: number }\n"))
+        // Editing an imported type dep invalidates the cache (different length avoids coarse-mtime same-tick ties on Linux).
+        let _ = try std.sys.Fs.write(types_file, std.bytes.of_str("export interface Props { msg: number | null }\n"))
         assert load_cache(c, sfc).is_none()
 
         // Restore types file; upgrading @vue/compiler-sfc invalidates the cache.
         let _ = try std.sys.Fs.write(types_file, std.bytes.of_str("export interface Props { msg: string }\n"))
         assert load_cache(c, sfc).is_some()
-        let _ = try std.sys.Fs.write("$root/node_modules/@vue/compiler-sfc/package.json", std.bytes.of_str("{\"name\":\"@vue/compiler-sfc\",\"version\":\"3.5.49\"}\n"))
+        let _ = try std.sys.Fs.write("$root/node_modules/@vue/compiler-sfc/package.json", std.bytes.of_str("{\"name\":\"@vue/compiler-sfc\",\"version\":\"3.5.100\"}\n"))
         assert load_cache(c, sfc).is_none()
     }
 }

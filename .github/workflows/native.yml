@@ -53,6 +53,8 @@ jobs:
           blood check
           blood lint
           blood test
+      - name: TanStack Start Blood route-tree parity
+        run: node test/tanstack/routes-parity.mjs
       - run: tar -cf native-${{ matrix.system }}.tar packages/blood-vite-${{ matrix.system }}
       - uses: actions/upload-artifact@v4
         with:

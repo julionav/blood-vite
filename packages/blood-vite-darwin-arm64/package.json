@@ -1,6 +1,6 @@
 {
   "name": "blood-vite-darwin-arm64",
-  "version": "8.4.501",
+  "version": "8.4.502",
   "description": "The native dev server of blood-vite for macOS arm64. Installed by blood-vite.",
   "homepage": "https://github.com/bona-sh/blood-vite#readme",
   "license": "MIT AND MPL-2.0 AND Apache-2.0",

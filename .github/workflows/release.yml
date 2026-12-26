@@ -79,7 +79,6 @@ jobs:
           node test/tailwind.test.mjs
           node test/build-preview.test.mjs
           node test/plugins.test.mjs
-          node test/tanstack/routes-parity.mjs
           node test/tanstack/oracle.mjs
           node test/projects.test.mjs
           node native/fixtures/handover.mjs

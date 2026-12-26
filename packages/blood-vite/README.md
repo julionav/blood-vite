@@ -14,7 +14,7 @@ Put it in the place of `vite`, so that plugins that import `vite` get the same c
 ```json
 {
   "devDependencies": {
-    "vite": "npm:blood-vite@8.4.501"
+    "vite": "npm:blood-vite@8.4.502"
   }
 }
 ```
