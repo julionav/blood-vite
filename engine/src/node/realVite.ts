@@ -108,7 +108,7 @@ export function warnAboutRealVite(): void {
     console.warn(
       colors.yellow(
         `blood-vite is installed, but these get the real Vite: ${users.join(', ')}.\n` +
-          `How to have only blood-vite: https://github.com/julionav/blood-vite#install`,
+          `How to have only blood-vite: https://github.com/bona-sh/blood-vite#install`,
       ),
     )
   }, 1000).unref()

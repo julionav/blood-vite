@@ -2,11 +2,11 @@
   "name": "blood-vite-linux-x64",
   "version": "8.4.501",
   "description": "The native dev server of blood-vite for Linux x64. Installed by blood-vite.",
-  "homepage": "https://github.com/julionav/blood-vite#readme",
+  "homepage": "https://github.com/bona-sh/blood-vite#readme",
   "license": "MIT AND MPL-2.0 AND Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/julionav/blood-vite.git",
+    "url": "git+https://github.com/bona-sh/blood-vite.git",
     "directory": "packages/blood-vite-linux-x64"
   },
   "files": [

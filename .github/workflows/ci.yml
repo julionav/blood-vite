@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [blacksmith-4vcpu-ubuntu-2404, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [blacksmith-4vcpu-ubuntu-2404, macos-15]
         suite:
           # --vite first: when real Vite fails here, the result of blood-vite says nothing.
           - { name: "Conformance", run: "node test/conformance/run.mjs --vite && node test/conformance/run.mjs" }
@@ -112,7 +112,7 @@ jobs:
       fail-fast: false
       matrix:
         node: ["20.19.1", "24.22.2", "26.13.1"]
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -123,7 +123,7 @@ jobs:
           node-version: ${{ matrix.node }}
       - uses: actions/download-artifact@v4
         with:
-          name: package-ubuntu-24.04
+          name: package-blacksmith-4vcpu-ubuntu-2404
       - run: tar -xf package.tar
       - uses: actions/download-artifact@v4
         with:

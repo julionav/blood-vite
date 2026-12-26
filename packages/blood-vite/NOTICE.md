@@ -3,7 +3,7 @@
 This package is the source of [Vite](https://github.com/vitejs/vite) 8.4.5 with changes: parts of
 it are rewritten in [Blood](https://github.com/anomalyco/blood). It is not made, reviewed or
 supported by the Vite team, VoidZero or Anomaly. Report problems with it at
-https://github.com/julionav/blood-vite/issues, not to Vite.
+https://github.com/bona-sh/blood-vite/issues, not to Vite.
 
 - Vite is copyright (c) 2019-present VoidZero Inc. and Vite contributors, under the MIT license.
   Its license, and those of the packages bundled with it, are in `LICENSE-vite.md`.

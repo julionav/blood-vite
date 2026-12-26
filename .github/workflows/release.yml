@@ -28,7 +28,7 @@ jobs:
     needs: native
     strategy:
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [blacksmith-4vcpu-ubuntu-2404, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -86,12 +86,12 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/workerd" --no-audit --no-fund workerd
           WORKERD_BIN="$RUNNER_TEMP/workerd/node_modules/.bin/workerd" node test/worker.test.mjs
       - name: Pack
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.os == 'blacksmith-4vcpu-ubuntu-2404'
         run: |
           mkdir release-assets
           npm pack ./packages/blood-vite ./packages/blood-vite-darwin-arm64 ./packages/blood-vite-linux-arm64 ./packages/blood-vite-linux-x64 ./packages/blood-vite-worker --pack-destination release-assets
           (cd release-assets && sha256sum -- *.tgz > SHA256SUMS.txt && cat SHA256SUMS.txt)
-      - if: matrix.os == 'ubuntu-24.04'
+      - if: matrix.os == 'blacksmith-4vcpu-ubuntu-2404'
         uses: actions/upload-artifact@v4
         with:
           name: release-assets
@@ -102,7 +102,7 @@ jobs:
   github-release:
     needs: verify
     if: github.ref_type == 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     permissions:
       contents: write
@@ -125,11 +125,11 @@ jobs:
   npm:
     name: Ask the npm broker to publish
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ secrets.BROKER_DISPATCH_TOKEN }}
-      BROKER: julionav/npm-publisher
+      BROKER: bona-sh/npm-publisher
       SOURCE: ${{ github.repository }}
       REF: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
       # The packages with the native programs first: blood-vite asks npm for them.

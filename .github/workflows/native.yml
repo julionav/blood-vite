@@ -18,8 +18,8 @@ jobs:
         include:
           - { system: darwin-arm64, os: macos-15 }
           # In Debian 12 for its older glibc, see scripts/debian-tools.sh.
-          - { system: linux-x64, os: ubuntu-24.04, container: "node:22-bookworm" }
-          - { system: linux-arm64, os: ubuntu-24.04-arm, container: "node:22-bookworm" }
+          - { system: linux-x64, os: blacksmith-4vcpu-ubuntu-2404, container: "node:22-bookworm" }
+          - { system: linux-arm64, os: blacksmith-4vcpu-ubuntu-2404-arm, container: "node:22-bookworm" }
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     timeout-minutes: 45

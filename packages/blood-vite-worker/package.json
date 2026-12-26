@@ -9,14 +9,14 @@
     "typescript",
     "jsx"
   ],
-  "homepage": "https://github.com/julionav/blood-vite/tree/main/packages/blood-vite-worker#readme",
+  "homepage": "https://github.com/bona-sh/blood-vite/tree/main/packages/blood-vite-worker#readme",
   "bugs": {
-    "url": "https://github.com/julionav/blood-vite/issues"
+    "url": "https://github.com/bona-sh/blood-vite/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/julionav/blood-vite.git",
+    "url": "git+https://github.com/bona-sh/blood-vite.git",
     "directory": "packages/blood-vite-worker"
   },
   "files": [
