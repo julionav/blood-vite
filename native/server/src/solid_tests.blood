@@ -65,8 +65,8 @@ test "solid disk cache hits when unchanged and invalidates on edits and toolchai
         assert save_cache(c, app, src2, "export default function App() { return _$$template('<h1>updated</h1>')() }", "", false, future_ns + 60000000000)
         assert load_cache(c, app, src2) is .Some(Compiled { code, map, .. }) && code.contains("updated") && map.is_none()
 
-        // Upgrading solid-js package.json invalidates the cache.
-        let _ = try std.sys.Fs.write("$root/node_modules/solid-js/package.json", std.bytes.of_str("{\"name\":\"solid-js\",\"version\":\"2.0.7\"}\n"))
+        // Upgrading solid-js package.json invalidates the cache (different length avoids coarse-mtime same-tick ties on Linux).
+        let _ = try std.sys.Fs.write("$root/node_modules/solid-js/package.json", std.bytes.of_str("{\"name\":\"solid-js\",\"version\":\"2.0.10\"}\n"))
         assert load_cache(c, app, src2).is_none()
     }
 }
