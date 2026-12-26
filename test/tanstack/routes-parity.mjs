@@ -106,7 +106,13 @@ async function runRealRouterGenerator(workDir, routesDir, genTreePath) {
     workDir,
   );
   const generator = new Generator({ config, root: workDir, writeRouteFiles: false });
-  await generator.run();
+  const prevCwd = process.cwd();
+  process.chdir(workDir);
+  try {
+    await generator.run();
+  } finally {
+    process.chdir(prevCwd);
+  }
   const crawl = await generator.getCrawlingResult();
   const code = fs.readFileSync(genTreePath, "utf8");
 
