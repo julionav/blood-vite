@@ -167,7 +167,7 @@ function runBloodGenerator(routesDir, genTreePath, outJsonPath) {
 async function main() {
   ensureDeps();
 
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "bv-tanstack-routes-parity-"));
+  const workDir = fs.mkdtempSync(path.join(viteCacheDir, "parity-work-"));
   try {
     const routesDir = path.join(workDir, "src/routes");
     const genTreePath = path.join(workDir, "src/routeTree.gen.ts");
