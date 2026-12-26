@@ -1,0 +1,15 @@
+2995 bin/vite.js
+60774 dist/client/bundledDevClient.mjs
+42585 dist/client/client.mjs
+592 dist/client/env.mjs
+224467 dist/node/chunks/build.js
+270471 dist/node/chunks/dist.js
+68601 dist/node/chunks/lexer.asm.js
+45333 dist/node/chunks/lexer.js
+11604 dist/node/chunks/lib.js
+1453514 dist/node/chunks/node.js
+18358 dist/node/chunks/postcss-import.js
+38163 dist/node/cli.js
+1416 dist/node/index.js
+100 dist/node/internal.js
+77537 dist/node/module-runner.js
